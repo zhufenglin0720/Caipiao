@@ -116,9 +116,9 @@ public final class Flow1000Ranker {
         String note = pl3 ? plCoverNote : sdCoverNote;
         String game = pl3 ? "排列三" : "福彩3D";
         if (note == null || note.isEmpty()) {
-            return game + ":三码" + ISSUED_OUT + "注按近" + SHORT_LOOK + "期直选、组选现选";
-        }
-        return game + ":三码" + ISSUED_OUT + "注 " + note;
+        return game + ":三码" + NEW_OUT + "注按近" + SHORT_LOOK + "期直选、组选现选";
+    }
+    return game + ":三码" + NEW_OUT + "注 " + note;
     }
 
     public static String csv(int[] ids) {
@@ -154,8 +154,8 @@ public final class Flow1000Ranker {
         if (train == null || train.length < 40) {
             return sanma(prefix, pl3);
         }
-        TenRule rule = ensureShortRule(train, pl3);
-        return publishTickets(prefix, prefix.length, pl3, rule);
+        FiftyRule rule = pickFifty(train, train.length, pl3, false);
+        return fiftyTickets(prefix, prefix.length, rule);
     }
 
     /** 在全部已开奖上留下短周期规则，同一条规则回放各期。 */
@@ -186,8 +186,20 @@ public final class Flow1000Ranker {
     public static final int HISTORY_KEEP = 500;
     /** 选规则、快扫、重合都按这 15 注，避免补票把已经中过的直选换掉。 */
     public static final int TREND_OUT = 15;
-    /** 三码和大趋势实际发出的注数。前 15 注是原规则，后 5 注是动态补票。 */
+    /** 大趋势发出的注数。前 15 注是原规则，后 5 注是动态补票。 */
     public static final int ISSUED_OUT = 20;
+    /** 旧 30 注扩票，只留给对照。现行短周期和大趋势都按 NEW_OUT 出 50 注。 */
+    public static final int SHORT_OUT = 30;
+    /** 重新制定的出票注数。短周期和大趋势都用这个数。 */
+    public static final int NEW_OUT = 50;
+    /** 选规则时，最近 15 期的直选排在所有指标前面。 */
+    private static final int NEW_RECENT = 15;
+    /** 合并后的三码回测期数。近 15 期直选优先，再比这 500 期的直选和直选+组选。 */
+    private static final int NEW_BACK = 500;
+    /** 大趋势快扫的期数。先在最近这些期里留前 48 套，再回放整个窗口。 */
+    private static final int NEW_TREND_FAST = 60;
+    /** 大趋势快扫后留下的套数。 */
+    private static final int NEW_TREND_KEEP = 48;
 
     public static int[][] digitsOf(List<Hm> list) {
         int n = list == null ? 0 : list.size();
@@ -325,6 +337,26 @@ public final class Flow1000Ranker {
             trimTrendDraws(cache);
             saveTrend(path, pl3);
             System.out.println((pl3 ? "排列三" : "福彩3D") + " 大趋势三码 待开奖 " + trimToEmpty(hit.qh) + " " + bets);
+        }
+    }
+
+    /** 当期没有开奖号时，去掉还没写入开奖号的大趋势三码。已开奖的行保留。 */
+    public static void dropTrendIssue(String path, boolean pl3, String qh) {
+        if (path == null || path.isBlank()) {
+            return;
+        }
+        Object lock = pl3 ? PL_TREND_LOCK : SD_TREND_LOCK;
+        synchronized (lock) {
+            TrendCache cache = ensureTrendCache(pl3);
+            String issue = qh == null ? "" : qh.trim();
+            boolean removed = cache.draws.removeIf(draw -> trimToEmpty(draw.realHm).isEmpty()
+                    && (issue.isEmpty()
+                    || issue.equals(trimToEmpty(draw.qh))
+                    || trimToEmpty(draw.qh).isEmpty()));
+            if (removed) {
+                saveTrend(path, pl3);
+                System.out.println((pl3 ? "排列三" : "福彩3D") + " 大趋势三码 无开奖已删除 期号=" + issue);
+            }
         }
     }
 
@@ -499,7 +531,7 @@ public final class Flow1000Ranker {
         }
     }
 
-    /** end 不含当期。end 等于开奖长度时，出的是下一期 20 注。没有已保存规则时返回空。 */
+    /** end 不含当期。end 等于开奖长度时，出的是下一期。用已保存的大趋势规则，不在页面请求里重选。 */
     public static String trendCsv(int[][] digits, int end, boolean pl3) {
         if (digits == null || end < 40) {
             return "";
@@ -539,82 +571,1185 @@ public final class Flow1000Ranker {
         return applyShift(base, off[0], off[1], off[2], true, false);
     }
 
+    /* ==================== 重新制定的 50 注选法，短周期和大趋势共用 ==================== */
+
+    /** 一套 50 注规则：冷热、窗口、衰减、三位各取几、一位平移。 */
+    private static final class FiftyRule {
+        /** 2 热位，3 冷位，9 热冷各半。 */
+        final int kind;
+        final int window;
+        final double decay;
+        final int a;
+        final int b;
+        final int c;
+        /** -1 不平移。0 百位，1 十位，2 个位。 */
+        final int pos;
+        final int delta;
+        /** 最近 15 期的直选期数。 */
+        int r15;
+        /** 评估窗里直选期数。 */
+        int zx;
+        /** 评估窗里组选期数，含直选。 */
+        int grp;
+
+        FiftyRule(int kind, int window, double decay, int a, int b, int c, int pos, int delta) {
+            this.kind = kind;
+            this.window = window;
+            this.decay = decay;
+            this.a = a;
+            this.b = b;
+            this.c = c;
+            this.pos = pos;
+            this.delta = delta;
+        }
+
+        String body() {
+            String s = switch (kind) {
+                case 2 -> "热位" + window;
+                case 3 -> "冷位" + window;
+                default -> "热冷各半" + window;
+            };
+            s += " " + a + "x" + b + "x" + c;
+            if (decay < 0.999) {
+                s += String.format(Locale.ROOT, " 衰减%.2f", decay);
+            }
+            if (pos >= 0) {
+                s += (pos == 0 ? " 百" : pos == 1 ? " 十" : " 个") + (delta > 0 ? "+1" : "-1");
+            }
+            return s;
+        }
+    }
+
+    /** 选出的规则、说明和当期票。n 是数据长度，mark 是数据指纹。 */
+    private static final class FiftyPick {
+        int n;
+        int mark;
+        FiftyRule rule;
+        String note;
+        int[] bets;
+    }
+
+    private static FiftyPick sdFiftyShort, plFiftyShort, sdFiftyTrend, plFiftyTrend;
+
+    /** 一套窗口、衰减、冷热和平移在评估期内每期每位的数字排序和分。 */
+    private static final class FiftyPack {
+        int[][][] ord;
+        double[][][] sc;
+    }
+
+    /** 50 注的格子：三位各取 3~8 个，组合数 50~200，保证能填满 50 注。 */
+    private static List<int[]> fiftySizes() {
+        List<int[]> out = new ArrayList<>();
+        for (int a = 3; a <= 8; a++) {
+            for (int b = 3; b <= 8; b++) {
+                for (int c = 3; c <= 8; c++) {
+                    int prod = a * b * c;
+                    if (prod >= NEW_OUT && prod <= 200) {
+                        out.add(new int[]{a, b, c});
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 评估期内每期每位的衰减热频，归一到 0~1。 */
+    private static double[][][] hotSpan(int[][] digits, int from, int end, int window, double decay) {
+        int len = end - from;
+        double[][][] hot = new double[len][3][10];
+        for (int i = 0; i < len; i++) {
+            double[][] pos = hotPos(digits, from + i, window, decay);
+            for (int p = 0; p < 3; p++) {
+                double max = 0;
+                for (int d = 0; d < 10; d++) {
+                    max = Math.max(max, pos[p][d]);
+                }
+                for (int d = 0; d < 10; d++) {
+                    hot[i][p][d] = max > 0 ? pos[p][d] / max : 0;
+                }
+            }
+        }
+        return hot;
+    }
+
+    /** 评估期内每期每位的遗漏，归一到 0~1。 */
+    private static double[][][] coldSpan(int[][] digits, int from, int end) {
+        int len = end - from;
+        double[][][] cold = new double[len][3][10];
+        for (int i = 0; i < len; i++) {
+            for (int p = 0; p < 3; p++) {
+                int[] om = omission(digits, from + i, p);
+                int max = 1;
+                for (int d = 0; d < 10; d++) {
+                    max = Math.max(max, om[d]);
+                }
+                for (int d = 0; d < 10; d++) {
+                    cold[i][p][d] = om[d] / (double) max;
+                }
+            }
+        }
+        return cold;
+    }
+
+    /** 把热频和遗漏按冷热配比合成定位分，再按平移换位，最后排出每位 0~9 的顺序。 */
+    private static FiftyPack buildFiftyPack(double[][][] hot, double[][][] cold, int kind, int pos, int delta) {
+        FiftyPack pack = new FiftyPack();
+        int len = hot.length;
+        pack.ord = new int[len][3][10];
+        pack.sc = new double[len][3][10];
+        double wHot = kind == 2 ? 1.0 : kind == 3 ? 0.0 : 0.6;
+        double wCold = 1.0 - wHot;
+        for (int i = 0; i < len; i++) {
+            for (int p = 0; p < 3; p++) {
+                for (int d = 0; d < 10; d++) {
+                    int src = pos == p ? (d - delta + 10) % 10 : d;
+                    pack.sc[i][p][d] = wHot * hot[i][p][src] + wCold * cold[i][p][src];
+                }
+                orderDigits(pack.sc[i][p], pack.ord[i][p]);
+            }
+        }
+        return pack;
+    }
+
+    /** 三位各取前几，按每位分数之和从高到低填满 out。三位列表必须已按分排好。 */
+    private static void topBySum(int[] o0, double[] s0, int aN,
+                                  int[] o1, double[] s1, int bN,
+                                  int[] o2, double[] s2, int cN,
+                                  int[] out) {
+        if (aN <= 0 || bN <= 0 || cN <= 0) {
+            return;
+        }
+        int limit = out.length;
+        int cap = Math.min(aN * bN * cN, limit) * 3 + 4;
+        int[] hi = new int[cap];
+        int[] hj = new int[cap];
+        int[] hk = new int[cap];
+        double[] hv = new double[cap];
+        java.util.HashSet<Long> seen = new java.util.HashSet<>();
+        hi[0] = 0;
+        hj[0] = 0;
+        hk[0] = 0;
+        hv[0] = s0[o0[0]] + s1[o1[0]] + s2[o2[0]];
+        int hn = 1;
+        seen.add(0L);
+        int f = 0;
+        while (hn > 0 && f < limit) {
+            int i = hi[0];
+            int j = hj[0];
+            int k = hk[0];
+            out[f++] = o0[i] * 100 + o1[j] * 10 + o2[k];
+            hn--;
+            if (hn > 0) {
+                hi[0] = hi[hn];
+                hj[0] = hj[hn];
+                hk[0] = hk[hn];
+                hv[0] = hv[hn];
+                fiftySiftDown(hi, hj, hk, hv, hn);
+            }
+            if (i + 1 < aN && seen.add((i + 1) * 100L + j * 10L + k)) {
+                fiftyPush(hi, hj, hk, hv, hn, i + 1, j, k, s0[o0[i + 1]] + s1[o1[j]] + s2[o2[k]]);
+                hn++;
+            }
+            if (j + 1 < bN && seen.add(i * 100L + (j + 1) * 10L + k)) {
+                fiftyPush(hi, hj, hk, hv, hn, i, j + 1, k, s0[o0[i]] + s1[o1[j + 1]] + s2[o2[k]]);
+                hn++;
+            }
+            if (k + 1 < cN && seen.add(i * 100L + j * 10L + (k + 1))) {
+                fiftyPush(hi, hj, hk, hv, hn, i, j, k + 1, s0[o0[i]] + s1[o1[j]] + s2[o2[k + 1]]);
+                hn++;
+            }
+        }
+    }
+
+    private static void fiftyPush(int[] hi, int[] hj, int[] hk, double[] hv,
+                                  int hn, int i, int j, int k, double v) {
+        hi[hn] = i;
+        hj[hn] = j;
+        hk[hn] = k;
+        hv[hn] = v;
+        int c = hn;
+        while (c > 0) {
+            int p = (c - 1) / 2;
+            if (hv[p] >= hv[c]) {
+                break;
+            }
+            int ti = hi[p];
+            hi[p] = hi[c];
+            hi[c] = ti;
+            int tj = hj[p];
+            hj[p] = hj[c];
+            hj[c] = tj;
+            int tk = hk[p];
+            hk[p] = hk[c];
+            hk[c] = tk;
+            double tv = hv[p];
+            hv[p] = hv[c];
+            hv[c] = tv;
+            c = p;
+        }
+    }
+
+    private static void fiftySiftDown(int[] hi, int[] hj, int[] hk, double[] hv, int hn) {
+        int c = 0;
+        while (true) {
+            int l = c * 2 + 1;
+            if (l >= hn) {
+                break;
+            }
+            int r = l + 1;
+            int m = (r < hn && hv[r] > hv[l]) ? r : l;
+            if (hv[c] >= hv[m]) {
+                break;
+            }
+            int ti = hi[m];
+            hi[m] = hi[c];
+            hi[c] = ti;
+            int tj = hj[m];
+            hj[m] = hj[c];
+            hj[c] = tj;
+            int tk = hk[m];
+            hk[m] = hk[c];
+            hk[c] = tk;
+            double tv = hv[m];
+            hv[m] = hv[c];
+            hv[c] = tv;
+            c = m;
+        }
+    }
+
+    /** 负数表示 a 排前面。近15直选 → 全窗直选 → 全窗直选+组选，最后按说明拆平。 */
+    private static int fiftyOrder(FiftyRule a, FiftyRule b) {
+        if (a.r15 != b.r15) {
+            return Integer.compare(b.r15, a.r15);
+        }
+        if (a.zx != b.zx) {
+            return Integer.compare(b.zx, a.zx);
+        }
+        if (a.zx + a.grp != b.zx + b.grp) {
+            return Integer.compare(b.zx + b.grp, a.zx + a.grp);
+        }
+        return a.body().compareTo(b.body());
+    }
+
+    private static void keepFifty(List<FiftyRule> top, FiftyRule r, int keepN) {
+        if (keepN <= 0) {
+            return;
+        }
+        int at = 0;
+        while (at < top.size() && fiftyOrder(r, top.get(at)) >= 0) {
+            at++;
+        }
+        top.add(at, r);
+        if (top.size() > keepN) {
+            top.remove(top.size() - 1);
+        }
+    }
+
     /**
-     * 用最近 30 期的走势选出规则，再出下一期。
-     * 最近 8 期的直选、组选优先；更早的期只在最近打平时再比，比重低于这 8 期。
-     * 直选期数多的留下；直选相同再留组选更多的。组选含直选。
-     * 前 15 注是选出的规则，后 5 注仍按这套规则近期怎么失手来补。
+     * 重新制定的选规则。50 注全部由规则的定位分排出来。
+     * 比较：近 15 期直选多的优先；打平比近 500 期直选；再打平比近 500 期直选+组选。
+     * 短周期和大趋势已经合并，窗口同时包含 20、50、100、200 期。
+     */
+    private static FiftyRule pickFifty(int[][] digits, int end, boolean pl3, boolean trend) {
+        long t0 = System.currentTimeMillis();
+        String name = pl3 ? "排列三" : "福彩3D";
+        int from = Math.max(40, end - NEW_BACK);
+        int fastFrom = from;
+        int fastLen = end - fastFrom;
+        int recentFrom = end - Math.min(NEW_RECENT, fastLen);
+        List<int[]> sizes = fiftySizes();
+        double[][][] coldFast = coldSpan(digits, fastFrom, end);
+        Map<String, double[][][]> hotFast = new HashMap<>();
+        List<FiftyRule> top = new ArrayList<>();
+        int keepN = 1;
+        int[] out = new int[NEW_OUT];
+        for (int window : new int[]{20, 50, 100, 200}) {
+            for (double decay : new double[]{1.0, 0.92}) {
+                String key = window + ":" + decay;
+                double[][][] hot = hotFast.get(key);
+                if (hot == null) {
+                    hot = hotSpan(digits, fastFrom, end, window, decay);
+                    hotFast.put(key, hot);
+                }
+                for (int kind : new int[]{2, 3, 9}) {
+                    for (int pos = -1; pos <= 2; pos++) {
+                        int[] deltas = pos < 0 ? new int[]{0} : new int[]{-1, 1};
+                        for (int delta : deltas) {
+                            FiftyPack pack = buildFiftyPack(hot, coldFast, kind, pos, delta);
+                            for (int[] sz : sizes) {
+                                FiftyRule r = new FiftyRule(kind, window, decay, sz[0], sz[1], sz[2], pos, delta);
+                                for (int i = 0; i < fastLen; i++) {
+                                    topBySum(pack.ord[i][0], pack.sc[i][0], sz[0],
+                                            pack.ord[i][1], pack.sc[i][1], sz[1],
+                                            pack.ord[i][2], pack.sc[i][2], sz[2], out);
+                                    int id = code(digits[fastFrom + i]);
+                                    boolean direct = false;
+                                    for (int x = 0; x < NEW_OUT; x++) {
+                                        if (out[x] == id) {
+                                            direct = true;
+                                            break;
+                                        }
+                                    }
+                                    if (direct) {
+                                        r.zx++;
+                                        r.grp++;
+                                        if (fastFrom + i >= recentFrom) {
+                                            r.r15++;
+                                        }
+                                    } else if (groupHit(out, id)) {
+                                        r.grp++;
+                                    }
+                                }
+                                keepFifty(top, r, keepN);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        FiftyRule chosen = top.isEmpty()
+                ? new FiftyRule(2, trend ? 100 : 20, 1.0, 5, 5, 4, -1, 0)
+                : top.get(0);
+        if (trend && top.size() > 1) {
+            int fullLen = end - from;
+            double[][][] coldFull = coldSpan(digits, from, end);
+            Map<String, double[][][]> hotFull = new HashMap<>();
+            int rFrom = end - Math.min(NEW_RECENT, fullLen);
+            for (FiftyRule r : top) {
+                String key = r.window + ":" + r.decay;
+                double[][][] hot = hotFull.get(key);
+                if (hot == null) {
+                    hot = hotSpan(digits, from, end, r.window, r.decay);
+                    hotFull.put(key, hot);
+                }
+                FiftyPack pack = buildFiftyPack(hot, coldFull, r.kind, r.pos, r.delta);
+                r.zx = 0;
+                r.grp = 0;
+                r.r15 = 0;
+                for (int i = 0; i < fullLen; i++) {
+                    topBySum(pack.ord[i][0], pack.sc[i][0], r.a,
+                            pack.ord[i][1], pack.sc[i][1], r.b,
+                            pack.ord[i][2], pack.sc[i][2], r.c, out);
+                    int id = code(digits[from + i]);
+                    boolean direct = false;
+                    for (int x = 0; x < NEW_OUT; x++) {
+                        if (out[x] == id) {
+                            direct = true;
+                            break;
+                        }
+                    }
+                    if (direct) {
+                        r.zx++;
+                        r.grp++;
+                        if (from + i >= rFrom) {
+                            r.r15++;
+                        }
+                    } else if (groupHit(out, id)) {
+                        r.grp++;
+                    }
+                }
+            }
+            top.sort(Flow1000Ranker::fiftyOrder);
+            chosen = top.get(0);
+        }
+        int evalLen = end - from;
+        System.out.println(name + " 三码" + NEW_OUT + "注 近15 " + chosen.r15
+                + "直 近" + evalLen + " " + chosen.zx + "直" + chosen.grp + "组 " + chosen.body()
+                + " 耗时" + (System.currentTimeMillis() - t0) + "ms");
+        return chosen;
+    }
+
+    /** 用这套规则在 end 期出 50 注。只用 end 以前的数据。 */
+    private static int[] fiftyTickets(int[][] digits, int end, FiftyRule r) {
+        double[][] hotRaw = hotPos(digits, end, r.window, r.decay);
+        double[][] hot = new double[3][10];
+        double[][] cold = new double[3][10];
+        for (int p = 0; p < 3; p++) {
+            int[] om = omission(digits, end, p);
+            double hm = 0;
+            for (int d = 0; d < 10; d++) {
+                hm = Math.max(hm, hotRaw[p][d]);
+            }
+            int omMax = 1;
+            for (int d = 0; d < 10; d++) {
+                omMax = Math.max(omMax, om[d]);
+            }
+            for (int d = 0; d < 10; d++) {
+                hot[p][d] = hm > 0 ? hotRaw[p][d] / hm : 0;
+                cold[p][d] = om[d] / (double) omMax;
+            }
+        }
+        double wHot = r.kind == 2 ? 1.0 : r.kind == 3 ? 0.0 : 0.6;
+        double wCold = 1.0 - wHot;
+        int[][] ord = new int[3][10];
+        double[][] sc = new double[3][10];
+        for (int p = 0; p < 3; p++) {
+            for (int d = 0; d < 10; d++) {
+                int src = r.pos == p ? (d - r.delta + 10) % 10 : d;
+                sc[p][d] = wHot * hot[p][src] + wCold * cold[p][src];
+            }
+            orderDigits(sc[p], ord[p]);
+        }
+        int[] out = new int[NEW_OUT];
+        topBySum(ord[0], sc[0], Math.min(r.a, 10), ord[1], sc[1], Math.min(r.b, 10),
+                ord[2], sc[2], Math.min(r.c, 10), out);
+        return out;
+    }
+
+    /** 大趋势的规则缓存。数据变化才重选。 */
+    private static FiftyPick ensureFiftyTrend(int[][] digits, boolean pl3) {
+        if (digits == null || digits.length < 40) {
+            return null;
+        }
+        int mark = trendMark(digits);
+        FiftyPick cache = pl3 ? plFiftyTrend : sdFiftyTrend;
+        if (cache != null && cache.n == digits.length && cache.mark == mark && cache.bets != null) {
+            return cache;
+        }
+        Object lock = pl3 ? PL_TREND_LOCK : SD_TREND_LOCK;
+        synchronized (lock) {
+            cache = pl3 ? plFiftyTrend : sdFiftyTrend;
+            if (cache != null && cache.n == digits.length && cache.mark == mark && cache.bets != null) {
+                return cache;
+            }
+            FiftyRule rule = pickFifty(digits, digits.length, pl3, true);
+            FiftyPick picked = new FiftyPick();
+            picked.n = digits.length;
+            picked.mark = mark;
+            picked.rule = rule;
+            picked.note = "近15 " + rule.r15 + "直 近" + TREND_LOOK + " " + rule.zx + "直" + rule.grp + "组 " + rule.body();
+            picked.bets = fiftyTickets(digits, digits.length, rule);
+            if (pl3) {
+                plFiftyTrend = picked;
+            } else {
+                sdFiftyTrend = picked;
+            }
+            return picked;
+        }
+    }
+
+    private static int trendMark(int[][] digits) {
+        int end = digits.length;
+        int mark = end;
+        int from = Math.max(0, end - TREND_LOOK);
+        for (int t = from; t < end; t++) {
+            mark = mark * 1009 + code(digits[t]);
+        }
+        return mark;
+    }
+
+    /** 多套出号方法。下标和 ALGO_NAMES 对齐。 */
+    private static final String[] ALGO_NAMES = {
+            "热位30", "热位50衰减", "热位100衰减", "热位100宽",
+            "冷位遗漏", "热冷50", "热冷100", "中等遗漏",
+            "转移80", "转移150", "近号邻域", "和值带",
+            "整体热6", "热位20", "热25冷25",
+            "重邻孤", "位差", "和值跨度差", "五码组"
+    };
+
+    private static int[] makeAlgo(int id, int[][] digits, int end) {
+        return switch (id) {
+            case 0 -> hotAlgo(digits, end, 30, 1, 5);
+            case 1 -> hotAlgo(digits, end, 50, 0.92, 5);
+            case 2 -> hotAlgo(digits, end, 100, 0.92, 5);
+            case 3 -> hotAlgo(digits, end, 100, 1, 6);
+            case 4 -> coldAlgo(digits, end, 5);
+            case 5 -> mixAlgo(digits, end, 50, 0.92, 0.65);
+            case 6 -> mixAlgo(digits, end, 100, 0.92, 0.5);
+            case 7 -> midOmitAlgo(digits, end);
+            case 8 -> markovAlgo(digits, end, 80);
+            case 9 -> markovAlgo(digits, end, 150);
+            case 10 -> neighborAlgo(digits, end);
+            case 11 -> sumBandAlgo(digits, end);
+            case 12 -> poolAlgo(digits, end, 6);
+            case 13 -> hotAlgo(digits, end, 20, 0.85, 4);
+            case 14 -> blendAlgo(digits, end);
+            case 15 -> repeatGapAlgo(digits, end);
+            case 16 -> posDiffAlgo(digits, end);
+            case 17 -> sumSpanDiffAlgo(digits, end);
+            case 18 -> fivePoolAlgo(digits, end);
+            default -> hotAlgo(digits, end, 50, 0.92, 5);
+        };
+    }
+
+    /** 每位分按数字下标存放。取出分最高的 take 注。 */
+    private static int[] scoreTop(double[][] pos, int per, int take) {
+        int[][] ord = new int[3][10];
+        for (int p = 0; p < 3; p++) {
+            orderDigits(pos[p], ord[p]);
+        }
+        int use = Math.min(8, Math.max(3, per));
+        while (use < 8 && use * use * use < take) {
+            use++;
+        }
+        int[] out = new int[take];
+        topBySum(ord[0], pos[0], use, ord[1], pos[1], use, ord[2], pos[2], use, out);
+        return out;
+    }
+
+    private static int[] hotAlgo(int[][] digits, int end, int window, double decay, int per) {
+        return scoreTop(hotPos(digits, end, window, decay), per, NEW_OUT);
+    }
+
+    private static int[] coldAlgo(int[][] digits, int end, int per) {
+        double[][] pos = new double[3][10];
+        for (int p = 0; p < 3; p++) {
+            int[] om = omission(digits, end, p);
+            for (int d = 0; d < 10; d++) {
+                pos[p][d] = om[d];
+            }
+        }
+        return scoreTop(pos, per, NEW_OUT);
+    }
+
+    private static int[] mixAlgo(int[][] digits, int end, int window, double decay, double hotWeight) {
+        double[][] hot = hotPos(digits, end, window, decay);
+        double[][] pos = new double[3][10];
+        for (int p = 0; p < 3; p++) {
+            int[] om = omission(digits, end, p);
+            double hm = 0;
+            int cm = 1;
+            for (int d = 0; d < 10; d++) {
+                hm = Math.max(hm, hot[p][d]);
+                cm = Math.max(cm, om[d]);
+            }
+            for (int d = 0; d < 10; d++) {
+                double hn = hm > 0 ? hot[p][d] / hm : 0;
+                pos[p][d] = hotWeight * hn + (1 - hotWeight) * (om[d] / (double) cm);
+            }
+        }
+        return scoreTop(pos, 5, NEW_OUT);
+    }
+
+    /** 遗漏落在 4 到 16 期的号优先，刚开过和极冷都降权。 */
+    private static int[] midOmitAlgo(int[][] digits, int end) {
+        double[][] pos = new double[3][10];
+        for (int p = 0; p < 3; p++) {
+            int[] om = omission(digits, end, p);
+            for (int d = 0; d < 10; d++) {
+                int gap = om[d];
+                if (gap < 4) {
+                    pos[p][d] = gap;
+                } else if (gap <= 16) {
+                    pos[p][d] = 20 + gap;
+                } else {
+                    pos[p][d] = Math.max(0, 24 - gap);
+                }
+            }
+        }
+        return scoreTop(pos, 5, NEW_OUT);
+    }
+
+    /** 上期同位数字之后，历史上接着开出的数字。 */
+    private static int[] markovAlgo(int[][] digits, int end, int window) {
+        double[][] pos = new double[3][10];
+        if (end <= 1) {
+            return hotAlgo(digits, end, 30, 1, 5);
+        }
+        int from = Math.max(1, end - window);
+        for (int p = 0; p < 3; p++) {
+            int prev = digits[end - 1][p];
+            for (int t = from; t < end; t++) {
+                if (digits[t - 1][p] == prev) {
+                    pos[p][digits[t][p]]++;
+                }
+            }
+        }
+        return scoreTop(pos, 5, NEW_OUT);
+    }
+
+    /** 只在近窗出现最多的若干个数字里组号，不按位置分开统计。 */
+    private static int[] poolAlgo(int[][] digits, int end, int keepDigits) {
+        int[] cnt = new int[10];
+        int from = Math.max(0, end - 40);
+        for (int t = from; t < end; t++) {
+            for (int p = 0; p < 3; p++) {
+                cnt[digits[t][p]]++;
+            }
+        }
+        int[] ord = new int[10];
+        orderDigits(Arrays.stream(cnt).asDoubleStream().toArray(), ord);
+        double[] row = new double[10];
+        for (int i = 0; i < 10; i++) {
+            row[i] = cnt[i];
+        }
+        boolean[] on = new boolean[10];
+        for (int i = 0; i < keepDigits; i++) {
+            on[ord[i]] = true;
+        }
+        int[] out = new int[NEW_OUT];
+        int f = 0;
+        int[] ranked = new int[1000];
+        double[] scores = new double[1000];
+        int n = 0;
+        for (int a = 0; a < 10; a++) {
+            if (!on[a]) {
+                continue;
+            }
+            for (int b = 0; b < 10; b++) {
+                if (!on[b]) {
+                    continue;
+                }
+                for (int c = 0; c < 10; c++) {
+                    if (!on[c]) {
+                        continue;
+                    }
+                    ranked[n] = a * 100 + b * 10 + c;
+                    scores[n] = row[a] + row[b] + row[c];
+                    n++;
+                }
+            }
+        }
+        Integer[] ix = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            ix[i] = i;
+        }
+        Arrays.sort(ix, (i, j) -> Double.compare(scores[j], scores[i]));
+        boolean[] used = new boolean[1000];
+        for (int i = 0; i < n && f < NEW_OUT; i++) {
+            f = addPlain(out, used, f, ranked[ix[i]]);
+        }
+        return Arrays.copyOf(out, f);
+    }
+
+    /** 最近几期的组选全序和一位邻号，后面用热号补满。 */
+    private static int[] neighborAlgo(int[][] digits, int end) {
+        int[] out = new int[NEW_OUT];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        int from = Math.max(0, end - 8);
+        for (int t = end - 1; t >= from; t--) {
+            int id = code(digits[t]);
+            f = addPerms(out, used, f, id);
+            int h = id / 100;
+            int ten = (id / 10) % 10;
+            int u = id % 10;
+            for (int d = -1; d <= 1; d += 2) {
+                f = addPlain(out, used, f, ((h + d + 10) % 10) * 100 + ten * 10 + u);
+                f = addPlain(out, used, f, h * 100 + ((ten + d + 10) % 10) * 10 + u);
+                f = addPlain(out, used, f, h * 100 + ten * 10 + ((u + d + 10) % 10));
+            }
+        }
+        int[] hot = hotAlgo(digits, end, 40, 0.92, 5);
+        for (int id : hot) {
+            if (f >= NEW_OUT) {
+                break;
+            }
+            f = addPlain(out, used, f, id);
+        }
+        return Arrays.copyOf(out, f);
+    }
+
+    /** 热号里只留和值贴近近 30 期均值的号。 */
+    private static int[] sumBandAlgo(int[][] digits, int end) {
+        int from = Math.max(0, end - 30);
+        int sum = 0;
+        int n = 0;
+        for (int t = from; t < end; t++) {
+            sum += digits[t][0] + digits[t][1] + digits[t][2];
+            n++;
+        }
+        double mean = n == 0 ? 13.5 : sum / (double) n;
+        int[] wide = hotAlgo(digits, end, 50, 0.92, 7);
+        int[] out = new int[NEW_OUT];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int id : wide) {
+                if (f >= NEW_OUT) {
+                    break;
+                }
+                int s = id / 100 + (id / 10) % 10 + id % 10;
+                if (pass == 0 && Math.abs(s - mean) > 4) {
+                    continue;
+                }
+                f = addPlain(out, used, f, id);
+            }
+        }
+        return Arrays.copyOf(out, f);
+    }
+
+    /** 和上期同一位置：重号、邻号、孤号。权重按近 40 期实际出现的多少来定。 */
+    private static int[] repeatGapAlgo(int[][] digits, int end) {
+        double[][] pos = new double[3][10];
+        if (end < 2) {
+            return midOmitAlgo(digits, end);
+        }
+        int[] kind = new int[3];
+        int from = Math.max(1, end - 40);
+        for (int t = from; t < end; t++) {
+            for (int p = 0; p < 3; p++) {
+                kind[relation(digits[t][p], digits[t - 1][p])]++;
+            }
+        }
+        for (int p = 0; p < 3; p++) {
+            int[] om = omission(digits, end, p);
+            int last = digits[end - 1][p];
+            for (int d = 0; d < 10; d++) {
+                int gap = om[d];
+                double mid = gap >= 4 && gap <= 16 ? gap : gap * 0.25;
+                pos[p][d] = kind[relation(d, last)] * 3.0 + mid;
+            }
+        }
+        return scoreTop(pos, 5, NEW_OUT);
+    }
+
+    /** 每位相对上期的升降幅度，按近 40 期最常见的位差来排。 */
+    private static int[] posDiffAlgo(int[][] digits, int end) {
+        double[][] pos = new double[3][10];
+        if (end < 2) {
+            return midOmitAlgo(digits, end);
+        }
+        int[][] cnt = new int[3][19];
+        int from = Math.max(1, end - 40);
+        for (int t = from; t < end; t++) {
+            for (int p = 0; p < 3; p++) {
+                int delta = digits[t][p] - digits[t - 1][p];
+                cnt[p][delta + 9]++;
+            }
+        }
+        for (int p = 0; p < 3; p++) {
+            int last = digits[end - 1][p];
+            for (int d = 0; d < 10; d++) {
+                int delta = d - last;
+                pos[p][d] = cnt[p][delta + 9];
+            }
+        }
+        return scoreTop(pos, 5, NEW_OUT);
+    }
+
+    /** 和值差、跨度差贴近近 30 期的平均变化，号码本身仍按中等遗漏排。 */
+    private static int[] sumSpanDiffAlgo(int[][] digits, int end) {
+        int[] base = midWide(digits, end, 160);
+        if (end < 2) {
+            return Arrays.copyOf(base, Math.min(NEW_OUT, base.length));
+        }
+        double sumDelta = 0;
+        double spanDelta = 0;
+        int n = 0;
+        int from = Math.max(1, end - 30);
+        for (int t = from; t < end; t++) {
+            sumDelta += sumOf(code(digits[t])) - sumOf(code(digits[t - 1]));
+            spanDelta += spanOf(code(digits[t])) - spanOf(code(digits[t - 1]));
+            n++;
+        }
+        double meanSum = n == 0 ? 0 : sumDelta / n;
+        double meanSpan = n == 0 ? 0 : spanDelta / n;
+        int lastSum = sumOf(code(digits[end - 1]));
+        int lastSpan = spanOf(code(digits[end - 1]));
+        Integer[] ix = new Integer[base.length];
+        for (int i = 0; i < base.length; i++) {
+            ix[i] = i;
+        }
+        Arrays.sort(ix, (a, b) -> {
+            double da = diffCost(base[a], lastSum, lastSpan, meanSum, meanSpan);
+            double db = diffCost(base[b], lastSum, lastSpan, meanSum, meanSpan);
+            return Double.compare(da, db);
+        });
+        int[] out = new int[NEW_OUT];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        for (int i = 0; i < ix.length && f < NEW_OUT; i++) {
+            f = addPlain(out, used, f, base[ix[i]]);
+        }
+        return Arrays.copyOf(out, f);
+    }
+
+    /** 乐彩网常见的五码组：中等遗漏最高的 5 个数字里组 50 注。 */
+    private static int[] fivePoolAlgo(int[][] digits, int end) {
+        double[] heat = new double[10];
+        for (int p = 0; p < 3; p++) {
+            int[] om = omission(digits, end, p);
+            for (int d = 0; d < 10; d++) {
+                int gap = om[d];
+                heat[d] += gap >= 4 && gap <= 16 ? gap + 10 : gap * 0.2;
+            }
+        }
+        int[] ord = new int[10];
+        orderDigits(heat, ord);
+        boolean[] on = new boolean[10];
+        for (int i = 0; i < 5; i++) {
+            on[ord[i]] = true;
+        }
+        int[] ids = new int[125];
+        double[] scores = new double[125];
+        int n = 0;
+        for (int a = 0; a < 10; a++) {
+            if (!on[a]) {
+                continue;
+            }
+            for (int b = 0; b < 10; b++) {
+                if (!on[b]) {
+                    continue;
+                }
+                for (int c = 0; c < 10; c++) {
+                    if (!on[c]) {
+                        continue;
+                    }
+                    ids[n] = a * 100 + b * 10 + c;
+                    scores[n] = heat[a] + heat[b] + heat[c];
+                    n++;
+                }
+            }
+        }
+        Integer[] ix = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            ix[i] = i;
+        }
+        Arrays.sort(ix, (i, j) -> Double.compare(scores[j], scores[i]));
+        int[] out = new int[NEW_OUT];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        for (int i = 0; i < n && f < NEW_OUT; i++) {
+            f = addPlain(out, used, f, ids[ix[i]]);
+        }
+        return Arrays.copyOf(out, f);
+    }
+
+    private static int relation(int digit, int last) {
+        if (digit == last) {
+            return 2;
+        }
+        int diff = Math.abs(digit - last);
+        if (diff == 1 || diff == 9) {
+            return 1;
+        }
+        return 0;
+    }
+
+    private static int sumOf(int id) {
+        return id / 100 + (id / 10) % 10 + id % 10;
+    }
+
+    private static int spanOf(int id) {
+        int a = id / 100;
+        int b = (id / 10) % 10;
+        int c = id % 10;
+        return Math.max(a, Math.max(b, c)) - Math.min(a, Math.min(b, c));
+    }
+
+    private static double diffCost(int id, int lastSum, int lastSpan, double meanSum, double meanSpan) {
+        return Math.abs((sumOf(id) - lastSum) - meanSum) + Math.abs((spanOf(id) - lastSpan) - meanSpan) * 1.5;
+    }
+
+    private static int[] midWide(int[][] digits, int end, int take) {
+        double[][] pos = new double[3][10];
+        for (int p = 0; p < 3; p++) {
+            int[] om = omission(digits, end, p);
+            for (int d = 0; d < 10; d++) {
+                int gap = om[d];
+                if (gap < 4) {
+                    pos[p][d] = gap;
+                } else if (gap <= 16) {
+                    pos[p][d] = 20 + gap;
+                } else {
+                    pos[p][d] = Math.max(0, 24 - gap);
+                }
+            }
+        }
+        return scoreTop(pos, 8, take);
+    }
+
+    /** 前 25 注热号，后 25 注冷号。 */
+    private static int[] blendAlgo(int[][] digits, int end) {
+        int[] hot = hotAlgo(digits, end, 50, 0.92, 5);
+        int[] cold = coldAlgo(digits, end, 5);
+        int[] out = new int[NEW_OUT];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        for (int i = 0; i < hot.length && f < 25; i++) {
+            f = addPlain(out, used, f, hot[i]);
+        }
+        for (int id : cold) {
+            if (f >= NEW_OUT) {
+                break;
+            }
+            f = addPlain(out, used, f, id);
+        }
+        for (int id : hot) {
+            if (f >= NEW_OUT) {
+                break;
+            }
+            f = addPlain(out, used, f, id);
+        }
+        return Arrays.copyOf(out, f);
+    }
+
+    /** 用开奖前的数据重走近 500 期。直选多的方法留下，直选相同再留组选多的。 */
+    private static int chooseAlgo(int[][] digits, int end) {
+        int from = Math.max(80, end - NEW_BACK);
+        int recentFrom = end - Math.min(NEW_RECENT, end - from);
+        int best = 0;
+        int bestZ = -1;
+        int bestG = -1;
+        int bestR = -1;
+        for (int id = 0; id < ALGO_NAMES.length; id++) {
+            int z = 0;
+            int g = 0;
+            int r = 0;
+            for (int t = from; t < end; t++) {
+                int[] bets = makeAlgo(id, digits, t);
+                int draw = code(digits[t]);
+                boolean direct = has(bets, draw);
+                if (direct) {
+                    z++;
+                }
+                if (direct || groupHit(bets, draw)) {
+                    g++;
+                }
+                if (t >= recentFrom && direct) {
+                    r++;
+                }
+            }
+            if (z > bestZ || (z == bestZ && g > bestG) || (z == bestZ && g == bestG && r > bestR)) {
+                best = id;
+                bestZ = z;
+                bestG = g;
+                bestR = r;
+            }
+        }
+        return best;
+    }
+
+    private static void printAlgos(String name, int[][] digits) {
+        int end = digits.length;
+        int from = Math.max(80, end - NEW_BACK);
+        int recentFrom = end - Math.min(NEW_RECENT, end - from);
+        System.out.println(name + " 近" + (end - from) + "期走期，50注");
+        int best = 0;
+        int bestZ = -1;
+        int bestG = -1;
+        for (int id = 0; id < ALGO_NAMES.length; id++) {
+            int z = 0;
+            int g = 0;
+            int r = 0;
+            int rg = 0;
+            for (int t = from; t < end; t++) {
+                int[] bets = makeAlgo(id, digits, t);
+                int draw = code(digits[t]);
+                boolean direct = has(bets, draw);
+                boolean group = direct || groupHit(bets, draw);
+                if (direct) {
+                    z++;
+                }
+                if (group) {
+                    g++;
+                }
+                if (t >= recentFrom) {
+                    if (direct) {
+                        r++;
+                    }
+                    if (group) {
+                        rg++;
+                    }
+                }
+            }
+            System.out.println(String.format(Locale.ROOT, "%s 近500 %d直%d组 近15 %d直%d组",
+                    ALGO_NAMES[id], z, g, r, rg));
+            if (z > bestZ || (z == bestZ && g > bestG)) {
+                best = id;
+                bestZ = z;
+                bestG = g;
+            }
+        }
+        System.out.println(name + " 原方法 " + ALGO_NAMES[best] + " " + csv(makeAlgo(best, digits, end)));
+        Blend blend = blendAt(digits, end);
+        System.out.println(name + " 调整后 " + blend.note);
+        System.out.println(name + " 下一期 " + csv(blend.bets));
+    }
+
+    private static final class Blend {
+        int[] bets;
+        String note;
+        int baseId;
+        int recentId;
+        int keep;
+    }
+
+    /** 总直选、总组选不下降的前提下，用近 15 期直选更高的方法替换尾部注。 */
+    private static Blend blendAt(int[][] digits, int end) {
+        int from = Math.max(80, end - NEW_BACK);
+        int len = end - from;
+        int nAlgo = ALGO_NAMES.length;
+        int[] draws = new int[len];
+        boolean[][] zx = new boolean[len][nAlgo];
+        boolean[][] grp = new boolean[len][nAlgo];
+        int[][][] tickets = new int[len][nAlgo][];
+        for (int i = 0; i < len; i++) {
+            draws[i] = code(digits[from + i]);
+            for (int a = 0; a < nAlgo; a++) {
+                int[] ticket = makeAlgo(a, digits, from + i);
+                tickets[i][a] = ticket;
+                zx[i][a] = has(ticket, draws[i]);
+                grp[i][a] = zx[i][a] || groupHit(ticket, draws[i]);
+            }
+        }
+        int base = pickWindow(zx, grp, 0, len, true, 0);
+        int recentFrom = Math.max(0, len - NEW_RECENT);
+        int pureZ = countFlag(zx, base, 0, len);
+        int pureG = countFlag(grp, base, 0, len);
+        int pureR = countFlag(zx, base, recentFrom, len);
+        int pureRg = countFlag(grp, base, recentFrom, len);
+        int bestKeep = 50;
+        int bestRecent = base;
+        int bestZ = pureZ;
+        int bestG = pureG;
+        int bestR = pureR;
+        int bestRg = pureRg;
+        for (int other = 0; other < nAlgo; other++) {
+            if (other == base) {
+                continue;
+            }
+            for (int keep : new int[]{40, 30}) {
+                int z = 0;
+                int g = 0;
+                int r = 0;
+                int rg = 0;
+                for (int i = 0; i < len; i++) {
+                    int[] ticket = mixBets(tickets[i][base], tickets[i][other], keep);
+                    boolean direct = has(ticket, draws[i]);
+                    boolean grouped = direct || groupHit(ticket, draws[i]);
+                    if (direct) {
+                        z++;
+                    }
+                    if (grouped) {
+                        g++;
+                    }
+                    if (i >= recentFrom) {
+                        if (direct) {
+                            r++;
+                        }
+                        if (grouped) {
+                            rg++;
+                        }
+                    }
+                }
+                boolean keepRate = z >= pureZ && g >= pureG;
+                boolean betterRecent = r > bestR || (r == bestR && rg > bestRg);
+                if (keepRate && betterRecent) {
+                    bestKeep = keep;
+                    bestRecent = other;
+                    bestZ = z;
+                    bestG = g;
+                    bestR = r;
+                    bestRg = rg;
+                }
+            }
+        }
+        int recent = bestRecent;
+        Blend blend = new Blend();
+        blend.baseId = base;
+        blend.recentId = recent;
+        blend.keep = bestKeep;
+        blend.bets = mixBets(makeAlgo(base, digits, end), makeAlgo(recent, digits, end), bestKeep);
+        blend.note = "近15 " + bestR + "直" + bestRg + "组 近" + len
+                + " " + bestZ + "直" + bestG + "组 保留" + bestKeep + "注" + ALGO_NAMES[base]
+                + (recent == base ? "" : "+" + ALGO_NAMES[recent]);
+        return blend;
+    }
+
+    /** byDirect 为真时按窗口直选、组选选；否则在直选不少于 base 的方法里，按近 15 期直选、组选选。 */
+    private static int pickWindow(boolean[][] zx, boolean[][] grp, int from, int to, boolean byDirect, int base) {
+        int baseZ = countFlag(zx, base, from, to);
+        int recentFrom = Math.max(from, to - NEW_RECENT);
+        int best = base;
+        int bestZ = byDirect ? -1 : baseZ;
+        int bestG = -1;
+        int bestR = byDirect ? -1 : countFlag(zx, base, recentFrom, to);
+        int bestRg = byDirect ? -1 : countFlag(grp, base, recentFrom, to);
+        for (int a = 0; a < zx[0].length; a++) {
+            int z = countFlag(zx, a, from, to);
+            int g = countFlag(grp, a, from, to);
+            if (byDirect) {
+                if (z > bestZ || (z == bestZ && g > bestG)) {
+                    best = a;
+                    bestZ = z;
+                    bestG = g;
+                }
+                continue;
+            }
+            if (z < baseZ) {
+                continue;
+            }
+            int r = countFlag(zx, a, recentFrom, to);
+            int rg = countFlag(grp, a, recentFrom, to);
+            if (r > bestR || (r == bestR && rg > bestRg)) {
+                best = a;
+                bestR = r;
+                bestRg = rg;
+            }
+        }
+        return best;
+    }
+
+    private static int countFlag(boolean[][] flags, int algo, int from, int to) {
+        int n = 0;
+        for (int i = from; i < to; i++) {
+            if (flags[i][algo]) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private static int[] mixBets(int[] base, int[] extra, int keepBase) {
+        int[] out = new int[NEW_OUT];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        int n = Math.min(Math.max(0, keepBase), base == null ? 0 : base.length);
+        for (int i = 0; i < n && f < NEW_OUT; i++) {
+            f = addPlain(out, used, f, base[i]);
+        }
+        if (keepBase < NEW_OUT && extra != null) {
+            for (int id : extra) {
+                if (f >= NEW_OUT) {
+                    break;
+                }
+                f = addPlain(out, used, f, id);
+            }
+        }
+        if (base != null) {
+            for (int i = n; i < base.length && f < NEW_OUT; i++) {
+                f = addPlain(out, used, f, base[i]);
+            }
+        }
+        return Arrays.copyOf(out, f);
+    }
+
+    /**
+     * 合并后的三码。50 注全部由选出的规则排出来。
+     * 近 15 期直选多的优先；打平比近 500 期直选；再打平比近 500 期直选+组选。
      */
     private static int[] nearSanma(int[][] digits, int end, boolean pl3) {
         if (end < 40) {
             return clipSanma(base20(digits, end, pl3));
         }
         int mark = shortMark(digits, end);
-        ShortPick cache = pl3 ? plShort : sdShort;
+        FiftyPick cache = pl3 ? plFiftyShort : sdFiftyShort;
         if (cache != null && cache.n == end && cache.mark == mark && cache.bets != null) {
             rememberShort(pl3, cache.note);
             return cache.bets;
         }
         Object lock = pl3 ? PL_SHORT_LOCK : SD_SHORT_LOCK;
         synchronized (lock) {
-            cache = pl3 ? plShort : sdShort;
+            cache = pl3 ? plFiftyShort : sdFiftyShort;
             if (cache != null && cache.n == end && cache.mark == mark && cache.bets != null) {
                 rememberShort(pl3, cache.note);
                 return cache.bets;
             }
-            SHORT_TICKETS.set(new HashMap<>());
-            TenRule rule = highRule(pl3);
-            int[] now = new int[0];
-            String note = "";
-            try {
-                rule = pickShort(digits, end, pl3);
-                now = publishTickets(digits, end, pl3, rule);
-                int from = Math.max(40, end - SHORT_LOOK);
-                int recentFrom = Math.max(from, end - SHORT_RECENT);
-                int z = 0;
-                int g = 0;
-                int rz = 0;
-                int rg = 0;
-                for (int t = from; t < end; t++) {
-                    int[] bets = publishTickets(digits, t, pl3, rule);
-                    int id = code(digits[t]);
-                    boolean direct = has(bets, id);
-                    boolean group = groupHit(bets, id);
-                    if (direct) {
-                        z++;
-                    }
-                    if (group) {
-                        g++;
-                    }
-                    if (t >= recentFrom) {
-                        if (direct) {
-                            rz++;
-                        }
-                        if (group) {
-                            rg++;
-                        }
-                    }
-                }
-                rule.zx = z;
-                rule.grp = g;
-                note = "近" + (end - recentFrom) + " " + rz + "直" + rg + "组 近" + (end - from)
-                        + " " + z + "直" + g + "组 " + trendBody(rule) + " "
-                        + (pl3 ? supplementName(pl3, rule)
-                        : "动态调整 " + modeLabel(dynamicExtraMode(digits, end, pl3, rule)));
-            } finally {
-                SHORT_TICKETS.remove();
-            }
+            Blend blend = blendAt(digits, end);
+            int[] now = blend.bets;
+            String note = blend.note;
             rememberShort(pl3, note);
-            ShortPick picked = new ShortPick();
+            FiftyPick picked = new FiftyPick();
             picked.n = end;
             picked.mark = mark;
-            picked.rule = rule;
             picked.note = note;
             picked.bets = now;
             if (pl3) {
-                plShort = picked;
+                plFiftyShort = picked;
             } else {
-                sdShort = picked;
+                sdFiftyShort = picked;
             }
             return now;
         }
@@ -5323,6 +6458,47 @@ public final class Flow1000Ranker {
         }
     }
 
+    private static void walkLate(String name, int[][] digits, boolean pl3) {
+        int n = digits.length;
+        int from = Math.max(40, n - 12);
+        int z = 0;
+        int g = 0;
+        int tz = 0;
+        int tg = 0;
+        StringBuilder marks = new StringBuilder();
+        StringBuilder tmarks = new StringBuilder();
+        for (int t = from; t < n; t++) {
+            int[][] prefix = Arrays.copyOf(digits, t);
+            int id = code(digits[t]);
+            int[] bets = sanma(prefix, pl3);
+            boolean direct = has(bets, id);
+            boolean group = groupHit(bets, id);
+            if (direct) {
+                z++;
+            }
+            if (group) {
+                g++;
+            }
+            marks.append(direct ? " 直" : group ? " 组" : " 失").append(String.format(Locale.ROOT, "%03d", id));
+            int[] tbets = parseIds(trendCsv(prefix, prefix.length, pl3));
+            boolean tdirect = has(tbets, id);
+            boolean tgroup = groupHit(tbets, id);
+            if (tdirect) {
+                tz++;
+            }
+            if (tgroup) {
+                tg++;
+            }
+            tmarks.append(tdirect ? " 直" : tgroup ? " 组" : " 失").append(String.format(Locale.ROOT, "%03d", id));
+        }
+        System.out.println(name + " 短周期近12 " + z + "直" + g + "组" + marks);
+        System.out.println(name + " 短周期下一期 " + csv(sanma(digits, pl3)));
+        System.out.println(describe(pl3));
+        System.out.println(name + " 大趋势近12 " + tz + "直" + tg + "组" + tmarks);
+        System.out.println(name + " 大趋势下一期 " + trendCsv(digits, digits.length, pl3));
+        System.out.println(trendNote(pl3));
+    }
+
     public static void main(String[] args) throws Exception {
         boolean localOnly = false;
         boolean short30 = false;
@@ -5342,6 +6518,23 @@ public final class Flow1000Ranker {
             System.out.println(sdCoverNote);
             System.out.println("排列三下一期 " + csv(sanma(pl, true)));
             System.out.println(plCoverNote);
+            return;
+        }
+        if (args != null && args.length > 0 && "latewalk".equals(args[0])) {
+            walkLate("福彩3D", sd, false);
+            walkLate("排列三", pl, true);
+            return;
+        }
+        if (args != null && args.length > 0 && "algos".equals(args[0])) {
+            printAlgos("福彩3D", sd);
+            printAlgos("排列三", pl);
+            return;
+        }
+        if (args != null && args.length > 0 && "regen50".equals(args[0])) {
+            StringBuilder sb = new StringBuilder();
+            regenFiftyHistory(sb, "福彩3D", false, "reports/3d_asc.txt", "D:/彩票/3D对比.xlsx", "3D比对结果");
+            regenFiftyHistory(sb, "排列三", true, "reports/pl3_asc.txt", "D:/彩票/排列三对比.xlsx", "排列三比对结果");
+            System.out.println(sb);
             return;
         }
         if (args != null && args.length > 0 && "keep500".equals(args[0])) {
@@ -7824,6 +9017,99 @@ public final class Flow1000Ranker {
     }
 
     /** 用最终出号重写对比表里的三码。已开期数计直选和组选。 */
+    /**
+     * 按当前留下的算法重写最近 500 期三码。每一期只用该期开奖前的数据。
+     * 福彩3D 用重邻孤，排列三用位差。未开奖的一行写成下一期 50 注。
+     */
+    private static void regenFiftyHistory(StringBuilder sb, String name, boolean pl3, String ascFile,
+                                          String compareFile, String sheet) throws Exception {
+        List<String> issues = new ArrayList<>();
+        List<int[]> draws = new ArrayList<>();
+        for (String raw : Files.readString(Path.of(ascFile)).split("\\R")) {
+            String line = raw.trim();
+            if (line.isEmpty() || line.contains("期号")) {
+                continue;
+            }
+            String[] tokens = line.split("[\\s,\\t]+");
+            int issueAt = -1;
+            for (int i = 0; i < tokens.length; i++) {
+                if (tokens[i].matches("\\d{5,8}")) {
+                    issueAt = i;
+                    break;
+                }
+            }
+            if (issueAt < 0 || issueAt + 4 >= tokens.length) {
+                continue;
+            }
+            String d1 = tokens[issueAt + 2];
+            String d2 = tokens[issueAt + 3];
+            String d3 = tokens[issueAt + 4];
+            if (d1.length() != 1 || d2.length() != 1 || d3.length() != 1) {
+                continue;
+            }
+            issues.add(tokens[issueAt]);
+            draws.add(new int[]{d1.charAt(0) - '0', d2.charAt(0) - '0', d3.charAt(0) - '0'});
+        }
+        int[][] digits = new int[draws.size()][3];
+        Map<String, Integer> qhIndex = new HashMap<>();
+        for (int i = 0; i < draws.size(); i++) {
+            digits[i] = draws.get(i);
+            String qh = issues.get(i);
+            qhIndex.put(qh, i);
+            if (qh.startsWith("20") && qh.length() > 2) {
+                qhIndex.put(qh.substring(2), i);
+            }
+        }
+        Blend recipe = blendAt(digits, digits.length);
+        int from = Math.max(40, digits.length - HISTORY_KEEP);
+        List<CompareVO> rows = EasyExcel.read(compareFile).head(CompareVO.class).sheet().doReadSync();
+        int changed = 0;
+        int scored = 0;
+        int zx = 0;
+        int grp = 0;
+        String nextBets = csv(mixBets(makeAlgo(recipe.baseId, digits, digits.length),
+                makeAlgo(recipe.recentId, digits, digits.length), recipe.keep));
+        for (CompareVO row : rows) {
+            if (row == null) {
+                continue;
+            }
+            String qh = trimToEmpty(row.getQh());
+            Integer idx = qh.isEmpty() ? null : qhIndex.get(qh);
+            if (trimToEmpty(row.getRealHm()).isEmpty()) {
+                row.setAiRecommendHm(nextBets);
+                changed++;
+                continue;
+            }
+            if (idx == null || idx < from) {
+                continue;
+            }
+            String bets = csv(mixBets(makeAlgo(recipe.baseId, digits, idx),
+                    makeAlgo(recipe.recentId, digits, idx), recipe.keep));
+            if (!bets.equals(trimToEmpty(row.getAiRecommendHm()))) {
+                changed++;
+            }
+            row.setAiRecommendHm(bets);
+            int id = codeOf(row.getRealHm());
+            if (id < 0) {
+                continue;
+            }
+            scored++;
+            int[] ids = parseIds(bets);
+            if (hasId(ids, id)) {
+                zx++;
+            }
+            if (groupHit(ids, id)) {
+                grp++;
+            }
+        }
+        Path target = Path.of(compareFile);
+        Path tmp = Path.of(compareFile + ".writing.xlsx");
+        EasyExcel.write(tmp.toString(), CompareVO.class).sheet(sheet).doWrite(rows);
+        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        sb.append(String.format(Locale.ROOT, "%s %s 重写%d行，已开%d期 %d直%d组 下一期已写入%n",
+                name, recipe.note, changed, scored, zx, grp));
+    }
+
     private static void regenSanma(StringBuilder sb, String name, boolean pl3, String histFile,
                                    String compareFile, String sheet) throws Exception {
         List<Hm> history = readHistory(histFile);
@@ -11119,13 +12405,291 @@ public final class Flow1000Ranker {
         return Arrays.copyOf(out, f);
     }
 
+    /**
+     * 近 8 期出现过、前 15 注却没有的数字，按最近一次出现的位置补进后 5 注。
+     * 另外两位用近 10 期出现最多的两个号。每个漏掉的数字先各补一注，再轮流补。
+     * 没有这种数字时原票不动。
+     */
+    private static int[] coverDroppedDigits(int[][] digits, int end, int[] bets) {
+        if (bets == null || bets.length == 0 || end < SHORT_RECENT) {
+            return bets;
+        }
+        int[] core = clipTo(bets, TREND_OUT);
+        boolean[] onTicket = new boolean[10];
+        for (int id : core) {
+            if (id < 0 || id > 999) {
+                continue;
+            }
+            onTicket[id / 100] = true;
+            onTicket[(id / 10) % 10] = true;
+            onTicket[id % 10] = true;
+        }
+        int[] lastPos = new int[10];
+        int[] lastAt = new int[10];
+        Arrays.fill(lastAt, -1);
+        int from = Math.max(0, end - SHORT_RECENT);
+        for (int t = from; t < end; t++) {
+            for (int p = 0; p < 3; p++) {
+                int d = digits[t][p];
+                lastPos[d] = p;
+                lastAt[d] = t;
+            }
+        }
+        int[] missing = new int[10];
+        int m = 0;
+        for (int d = 0; d < 10; d++) {
+            if (lastAt[d] >= 0 && !onTicket[d]) {
+                missing[m++] = d;
+            }
+        }
+        if (m == 0) {
+            return bets;
+        }
+        for (int i = 0; i < m; i++) {
+            for (int j = i + 1; j < m; j++) {
+                if (lastAt[missing[j]] > lastAt[missing[i]]) {
+                    int swap = missing[i];
+                    missing[i] = missing[j];
+                    missing[j] = swap;
+                }
+            }
+        }
+        int[][] hot = new int[3][2];
+        int hotFrom = Math.max(0, end - 10);
+        for (int p = 0; p < 3; p++) {
+            int[] cnt = new int[10];
+            for (int t = hotFrom; t < end; t++) {
+                cnt[digits[t][p]]++;
+            }
+            int h1 = 0;
+            int h2 = 1;
+            if (cnt[h2] > cnt[h1]) {
+                h1 = 1;
+                h2 = 0;
+            }
+            for (int d = 2; d < 10; d++) {
+                if (cnt[d] > cnt[h1]) {
+                    h2 = h1;
+                    h1 = d;
+                } else if (d != h1 && cnt[d] > cnt[h2]) {
+                    h2 = d;
+                }
+            }
+            hot[p][0] = h1;
+            hot[p][1] = h2;
+        }
+        int[][] lists = new int[m][];
+        int widest = 0;
+        for (int i = 0; i < m; i++) {
+            int d = missing[i];
+            int pos = lastPos[d];
+            int[] xs = pos == 0 ? new int[]{d} : hot[0];
+            int[] ys = pos == 1 ? new int[]{d} : hot[1];
+            int[] zs = pos == 2 ? new int[]{d} : hot[2];
+            int[] row = new int[xs.length * ys.length * zs.length];
+            int n = 0;
+            for (int x : xs) {
+                for (int y : ys) {
+                    for (int z : zs) {
+                        row[n++] = x * 100 + y * 10 + z;
+                    }
+                }
+            }
+            lists[i] = row;
+            if (n > widest) {
+                widest = n;
+            }
+        }
+        int[] pool = new int[m * Math.max(1, widest)];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        for (int round = 0; round < widest; round++) {
+            for (int i = 0; i < m; i++) {
+                if (round < lists[i].length) {
+                    f = addPlain(pool, used, f, lists[i][round]);
+                }
+            }
+        }
+        int[] extra = takeNew(core, Arrays.copyOf(pool, f), 5);
+        if (extra.length < 5) {
+            int[] padded = new int[5];
+            boolean[] seen = new boolean[1000];
+            for (int id : core) {
+                if (id >= 0 && id < 1000) {
+                    seen[id] = true;
+                }
+            }
+            int n = 0;
+            for (int id : extra) {
+                n = addPlain(padded, seen, n, id);
+            }
+            for (int i = Math.min(TREND_OUT, bets.length); i < bets.length && n < 5; i++) {
+                n = addPlain(padded, seen, n, bets[i]);
+            }
+            extra = Arrays.copyOf(padded, n);
+        }
+        if (extra.length == 0) {
+            return bets;
+        }
+        return joinBets(core, extra);
+    }
+
+    /**
+     * 在已经发出的 20 注后面补到 30 注。已有的号不换。
+     * 先补近 8 期某个数字没有落在它最近一次出现的位置上的号，再补上期每位 ±1。
+     */
+    private static int[] extendShort(int[][] digits, int end, int[] bets) {
+        if (bets == null || bets.length == 0 || end < SHORT_RECENT) {
+            return bets;
+        }
+        int need = SHORT_OUT - bets.length;
+        if (need <= 0) {
+            return bets.length == SHORT_OUT ? bets : Arrays.copyOf(bets, SHORT_OUT);
+        }
+        boolean[][] at = new boolean[3][10];
+        for (int id : bets) {
+            if (id < 0 || id > 999) {
+                continue;
+            }
+            at[0][id / 100] = true;
+            at[1][(id / 10) % 10] = true;
+            at[2][id % 10] = true;
+        }
+        int[] lastPos = new int[10];
+        int[] lastAt = new int[10];
+        Arrays.fill(lastAt, -1);
+        int from = Math.max(0, end - SHORT_RECENT);
+        for (int t = from; t < end; t++) {
+            for (int p = 0; p < 3; p++) {
+                int d = digits[t][p];
+                lastPos[d] = p;
+                lastAt[d] = t;
+            }
+        }
+        int[] focus = new int[10];
+        int fc = 0;
+        for (int d = 0; d < 10; d++) {
+            if (lastAt[d] >= 0 && !at[lastPos[d]][d]) {
+                focus[fc++] = d;
+            }
+        }
+        for (int i = 0; i < fc; i++) {
+            for (int j = i + 1; j < fc; j++) {
+                if (lastAt[focus[j]] > lastAt[focus[i]]) {
+                    int swap = focus[i];
+                    focus[i] = focus[j];
+                    focus[j] = swap;
+                }
+            }
+        }
+        int[][] hot = topTwo(digits, end, 10);
+        int[] pool = new int[160];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        for (int round = 0; round < 4; round++) {
+            for (int i = 0; i < fc; i++) {
+                int d = focus[i];
+                int pos = lastPos[d];
+                int otherA = hot[pos == 0 ? 1 : 0][round % 2];
+                int otherB = hot[pos == 2 ? 1 : 2][round / 2];
+                int id = placeDigit(pos, d, otherA, otherB);
+                f = addPlain(pool, used, f, id);
+            }
+        }
+        for (int i = 0; i < fc; i++) {
+            int d = focus[i];
+            int skip = lastPos[d];
+            for (int pos = 0; pos < 3; pos++) {
+                if (pos == skip || at[pos][d]) {
+                    continue;
+                }
+                int otherA = hot[pos == 0 ? 1 : 0][0];
+                int otherB = hot[pos == 2 ? 1 : 2][0];
+                f = addPlain(pool, used, f, placeDigit(pos, d, otherA, otherB));
+            }
+        }
+        if (end > 0) {
+            int last = code(digits[end - 1]);
+            int h = last / 100;
+            int t = (last / 10) % 10;
+            int u = last % 10;
+            for (int delta : new int[]{-1, 1}) {
+                f = addPlain(pool, used, f, ((h + delta + 10) % 10) * 100 + t * 10 + u);
+                f = addPlain(pool, used, f, h * 100 + ((t + delta + 10) % 10) * 10 + u);
+                f = addPlain(pool, used, f, h * 100 + t * 10 + ((u + delta + 10) % 10));
+            }
+            for (int d = 0; d < 10; d++) {
+                f = addPlain(pool, used, f, d * 100 + t * 10 + u);
+                f = addPlain(pool, used, f, h * 100 + d * 10 + u);
+                f = addPlain(pool, used, f, h * 100 + t * 10 + d);
+            }
+        }
+        int[] extra = takeNew(bets, Arrays.copyOf(pool, f), need);
+        if (extra.length == 0) {
+            return bets;
+        }
+        return joinBets(bets, extra, SHORT_OUT);
+    }
+
+    private static int placeDigit(int pos, int digit, int otherA, int otherB) {
+        int h;
+        int t;
+        int u;
+        if (pos == 0) {
+            h = digit;
+            t = otherA;
+            u = otherB;
+        } else if (pos == 1) {
+            h = otherA;
+            t = digit;
+            u = otherB;
+        } else {
+            h = otherA;
+            t = otherB;
+            u = digit;
+        }
+        return h * 100 + t * 10 + u;
+    }
+
+    private static int[][] topTwo(int[][] digits, int end, int window) {
+        int[][] hot = new int[3][2];
+        int from = Math.max(0, end - window);
+        for (int p = 0; p < 3; p++) {
+            int[] cnt = new int[10];
+            for (int t = from; t < end; t++) {
+                cnt[digits[t][p]]++;
+            }
+            int h1 = 0;
+            int h2 = 1;
+            if (cnt[h2] > cnt[h1]) {
+                h1 = 1;
+                h2 = 0;
+            }
+            for (int d = 2; d < 10; d++) {
+                if (cnt[d] > cnt[h1]) {
+                    h2 = h1;
+                    h1 = d;
+                } else if (d != h1 && cnt[d] > cnt[h2]) {
+                    h2 = d;
+                }
+            }
+            hot[p][0] = h1;
+            hot[p][1] = h2;
+        }
+        return hot;
+    }
+
     private static int[] joinBets(int[] core, int[] extra) {
-        int[] out = new int[20];
+        return joinBets(core, extra, ISSUED_OUT);
+    }
+
+    private static int[] joinBets(int[] core, int[] extra, int limit) {
+        int[] out = new int[limit];
         boolean[] used = new boolean[1000];
         int f = 0;
         if (core != null) {
             for (int id : core) {
-                if (f >= 20) {
+                if (f >= limit) {
                     break;
                 }
                 f = addPlain(out, used, f, id);
@@ -11133,7 +12697,7 @@ public final class Flow1000Ranker {
         }
         if (extra != null) {
             for (int id : extra) {
-                if (f >= 20) {
+                if (f >= limit) {
                     break;
                 }
                 f = addPlain(out, used, f, id);

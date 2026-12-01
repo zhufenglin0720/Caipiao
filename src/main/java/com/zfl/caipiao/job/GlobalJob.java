@@ -4,8 +4,12 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.util.StrUtil;
 import com.alibaba.excel.EasyExcel;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
 import com.zfl.caipiao.cache.HmCache;
 import com.zfl.caipiao.constant.EmailConstant;
+import com.zfl.caipiao.constant.Url;
 import com.zfl.caipiao.export.CompareVO;
 import com.zfl.caipiao.export.Hm;
 import com.zfl.caipiao.service.DadiService;
@@ -21,9 +25,6 @@ import jakarta.annotation.Resource;
 import jakarta.mail.MessagingException;
 import java.util.List;
 import org.jsoup.Jsoup;
-import org.jsoup.nodes.Document;
-import org.jsoup.nodes.Element;
-import org.jsoup.select.Elements;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -66,6 +67,7 @@ public class GlobalJob {
       this.saveStraightDadi(true, raw200, raw1000Sd);
       String zuSan = RecommendBetUtils.extractZuSanGroups(raw200);
       String sdRecommend = RecommendBetUtils.pickRecommendBets(HmCache.getSdCache(), false);
+      System.out.println("短周期三码[3D] " + betCount(sdRecommend) + "注");
       this.refreshTrend(true);
       String sdFeedback = sdRecommend;
       String sdDanMa = RuleBasedDanMaUtils.get3dDanMa();
@@ -93,6 +95,7 @@ public class GlobalJob {
       this.saveStraightDadi(false, raw200, raw1000Pl3);
       zuSan = RecommendBetUtils.extractZuSanGroups(raw200);
       String pl3Recommend = RecommendBetUtils.pickRecommendBets(HmCache.getPl3Cache(), true);
+      System.out.println("短周期三码[排列三] " + betCount(pl3Recommend) + "注");
       this.refreshTrend(false);
       String pl3Feedback = pl3Recommend;
       String pl3DanMa = RuleBasedDanMaUtils.getPl3DanMa();
@@ -171,23 +174,27 @@ public class GlobalJob {
       String lastSdQh = sdHm.getQh();
       String sdQh = DateUtils.getSdQh(lastSdQh);
       System.out.println("3d lastQh:" + lastSdQh + " currentQh:" + sdQh);
-      String url = String.format("https://datachart.500.com/sd/zoushi/newinc/jbzs.php?expect=all&from=%s&to=%s", lastSdQh, sdQh);
-      this.setKaiJiangCache(url, true, sdQh);
+      DrawFetch sdFetch = this.setKaiJiangCache(true, sdQh);
       List<Hm> pl3Cache = HmCache.getPl3Cache();
       Hm pl3Hm = pl3Cache.get(pl3Cache.size() - 1);
       String lastPl3Qh = pl3Hm.getQh();
       String p3Qh = DateUtils.getP3Qh(lastPl3Qh);
       System.out.println("pls lastQh:" + lastPl3Qh + " currentQh:" + p3Qh);
-      String p3Url = String.format("https://datachart.500.com/pls/zoushi/newinc/jbzs.php?expect=all&from=%s&to=%s", lastPl3Qh, p3Qh);
-      this.setKaiJiangCache(p3Url, false, p3Qh);
+      DrawFetch plFetch = this.setKaiJiangCache(false, p3Qh);
+      if (sdFetch != DrawFetch.HIT && plFetch != DrawFetch.HIT) {
+         String notice = (sdFetch == DrawFetch.NONE ? "3D " + sdQh + " 无开奖，当期预测已删除。" : "3D 开奖接口失败，预测保留。")
+            + (plFetch == DrawFetch.NONE ? "排列三 " + p3Qh + " 无开奖，当期预测已删除。" : "排列三 开奖接口失败，预测保留。");
+         this.sendEmailCode("今日开奖通知", notice);
+         return;
+      }
       List<HmCache.CompareDto> pl3CompareCache = HmCache.getPl3CompareCache();
-      HmCache.CompareDto pl3CompareDto = pl3CompareCache.get(pl3CompareCache.size() - 1);
+      HmCache.CompareDto pl3CompareDto = pl3CompareCache.isEmpty() ? null : pl3CompareCache.get(pl3CompareCache.size() - 1);
       List<HmCache.CompareDto> sdCompareCache = HmCache.getSdCompareCache();
-      HmCache.CompareDto sdCompareDto = sdCompareCache.get(sdCompareCache.size() - 1);
-      String pl3AiHm = displayRecommend(pl3CompareDto);
-      String pl3RealHm = pl3CompareDto.getRealHm();
-      String sdAiHm = displayRecommend(sdCompareDto);
-      String sdRealHm = sdCompareDto.getRealHm();
+      HmCache.CompareDto sdCompareDto = sdCompareCache.isEmpty() ? null : sdCompareCache.get(sdCompareCache.size() - 1);
+      String pl3AiHm = plFetch == DrawFetch.HIT ? displayRecommend(pl3CompareDto) : "";
+      String pl3RealHm = drawText(plFetch, pl3CompareDto);
+      String sdAiHm = sdFetch == DrawFetch.HIT ? displayRecommend(sdCompareDto) : "";
+      String sdRealHm = drawText(sdFetch, sdCompareDto);
       String result = !this.checkSuccess(sdAiHm, sdRealHm) && !this.checkSuccess(pl3AiHm, pl3RealHm) ? "很遗憾未中奖，下期必中！！！" : "恭喜，中奖了！！！";
       this.sendEmailCode(
          "今日开奖通知",
@@ -289,6 +296,109 @@ public class GlobalJob {
       }
    }
 
+   private static String drawText(DrawFetch fetch, HmCache.CompareDto dto) {
+      if (fetch == DrawFetch.NONE) {
+         return "今日不开奖，预测已删除";
+      }
+      if (fetch == DrawFetch.FAIL) {
+         return "开奖接口失败，预测保留";
+      }
+      return dto == null || dto.getRealHm() == null ? "" : dto.getRealHm();
+   }
+
+   private enum DrawFetch {
+      HIT,
+      NONE,
+      FAIL
+   }
+
+   /** 福彩官网：result[].code + red，red 形如 2,2,6。 */
+   private static Hm parseSdDraw(String body, String computeQh) {
+      JSONObject root = JSON.parseObject(body);
+      JSONArray result = root == null ? null : root.getJSONArray("result");
+      if (result == null) {
+         return null;
+      }
+      for (int i = 0; i < result.size(); i++) {
+         JSONObject row = result.getJSONObject(i);
+         if (row == null || !computeQh.equals(trim(row.getString("code")))) {
+            continue;
+         }
+         String[] red = splitDigits(row.getString("red"), ",");
+         if (red == null) {
+            return null;
+         }
+         return Hm.builder().qh(computeQh).q1(red[0]).q2(red[1]).q3(red[2]).build();
+      }
+      return null;
+   }
+
+   /** 体彩官网：list[].lotteryDrawNum + lotteryDrawResult，号码形如 5 0 4。 */
+   private static Hm parsePl3Draw(String body, String computeQh) {
+      JSONObject root = JSON.parseObject(body);
+      JSONObject value = root == null ? null : root.getJSONObject("value");
+      if (value == null) {
+         return null;
+      }
+      JSONArray list = value.getJSONArray("list");
+      if (list != null) {
+         for (int i = 0; i < list.size(); i++) {
+            Hm hm = pl3Row(list.getJSONObject(i), computeQh);
+            if (hm != null) {
+               return hm;
+            }
+         }
+      }
+      return pl3Row(value.getJSONObject("lastPoolDraw"), computeQh);
+   }
+
+   private static Hm pl3Row(JSONObject row, String computeQh) {
+      if (row == null || !computeQh.equals(trim(row.getString("lotteryDrawNum")))) {
+         return null;
+      }
+      String[] nums = splitDigits(row.getString("lotteryDrawResult"), "\\s+");
+      if (nums == null) {
+         return null;
+      }
+      return Hm.builder().qh(computeQh).q1(nums[0]).q2(nums[1]).q3(nums[2]).build();
+   }
+
+   private static String[] splitDigits(String raw, String separator) {
+      if (raw == null || raw.isBlank()) {
+         return null;
+      }
+      String[] parts = raw.trim().split(separator);
+      if (parts.length < 3) {
+         return null;
+      }
+      String[] out = new String[3];
+      for (int i = 0; i < 3; i++) {
+         String one = parts[i] == null ? "" : parts[i].trim();
+         if (one.length() != 1 || one.charAt(0) < '0' || one.charAt(0) > '9') {
+            return null;
+         }
+         out[i] = one;
+      }
+      return out;
+   }
+
+   private static String trim(String s) {
+      return s == null ? "" : s.trim();
+   }
+
+   private static int betCount(String bets) {
+      if (StrUtil.isBlank(bets)) {
+         return 0;
+      }
+      int n = 0;
+      for (String one : bets.split(",")) {
+         if (StrUtil.isNotBlank(one)) {
+            n++;
+         }
+      }
+      return n;
+   }
+
    private boolean checkSuccess(String recommendHm, String realHm) {
       if (!StrUtil.isBlank(recommendHm) && !StrUtil.isBlank(realHm)) {
          for (String str : recommendHm.split(",")) {
@@ -303,110 +413,143 @@ public class GlobalJob {
       }
    }
 
-   private void setKaiJiangCache(String url, boolean is3D, String computeQh) throws Exception {
+   private DrawFetch setKaiJiangCache(boolean is3D, String computeQh) throws Exception {
       Hm kaiJiangHm = null;
+      boolean fetched = false;
+      String url = is3D ? Url.SD_URL : Url.PL3_URL;
+      String game = is3D ? "3D" : "排列三";
 
       try {
          System.out.println(url);
-         Document document = Jsoup.connect(url).get();
-         Elements elements = document.getElementsByTag("tr");
-
-         for (int i = 1; i < elements.size(); i++) {
-            Elements tds = ((Element)elements.get(i)).getElementsByTag("td");
-            String dateStr = ((Element)tds.get(0)).text();
-            if (DateUtils.isDateStr(dateStr)) {
-               String qh = ((Element)tds.get(1)).text();
-               if (qh.equals(computeQh)) {
-                  String q1 = ((Element)tds.get(2)).text();
-                  String q2 = ((Element)tds.get(3)).text();
-                  String q3 = ((Element)tds.get(4)).text();
-                  kaiJiangHm = Hm.builder().qh(qh).q1(q1).q2(q2).q3(q3).build();
-                  break;
-               }
-            }
+         String body = Jsoup.connect(url)
+            .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+            .referrer(is3D ? "https://www.cwl.gov.cn/" : "https://www.sporttery.cn/")
+            .header("Accept", "application/json,text/plain,*/*")
+            .ignoreContentType(true)
+            .timeout(20000)
+            .execute()
+            .body();
+         fetched = drawListOk(body, is3D);
+         if (fetched) {
+            kaiJiangHm = is3D ? parseSdDraw(body, computeQh) : parsePl3Draw(body, computeQh);
          }
       } catch (Exception var14) {
          var14.printStackTrace();
       }
 
-      if (kaiJiangHm != null) {
-         if (is3D) {
-            HmCache.addSdCache(kaiJiangHm);
-         } else {
-            HmCache.addPl3Cache(kaiJiangHm);
-         }
+      if (!fetched) {
+         System.out.println(game + " 开奖接口失败，本期预测保留 期号=" + computeQh);
+         return DrawFetch.FAIL;
+      }
 
-         String filePath = is3D ? this.fileLocation3d : this.fileLocationPl3;
-         String sheetName = is3D ? "3D" : "排列三";
-         List<Hm> list = is3D ? HmCache.getSdCache() : HmCache.getPl3Cache();
-         EasyExcel.write(filePath, Hm.class).sheet(sheetName).doWrite(list);
-         this.dadiService.updateRealHm(is3D, kaiJiangHm.toString());
-         this.writeTrendDraw(is3D, kaiJiangHm);
+      if (kaiJiangHm == null) {
+         this.dropCurrentPredictions(is3D, computeQh);
+         this.writeCompareExcel(is3D);
+         return DrawFetch.NONE;
       }
 
       if (is3D) {
-         List<HmCache.CompareDto> sdCompareCache = HmCache.getSdCompareCache();
-         if (CollUtil.isNotEmpty(sdCompareCache)) {
-            HmCache.CompareDto compareDto = sdCompareCache.get(sdCompareCache.size() - 1);
-            if (kaiJiangHm == null) {
-               sdCompareCache.remove(compareDto);
-            } else {
-               compareDto.setRealHm(kaiJiangHm.toString());
-               compareDto.setQh(kaiJiangHm.getQh());
-            }
-         }
+         HmCache.addSdCache(kaiJiangHm);
       } else {
-         List<HmCache.CompareDto> pl3CompareCache = HmCache.getPl3CompareCache();
-         if (CollUtil.isNotEmpty(pl3CompareCache)) {
-            HmCache.CompareDto compareDto = pl3CompareCache.get(pl3CompareCache.size() - 1);
-            if (kaiJiangHm == null) {
-               pl3CompareCache.remove(compareDto);
-            } else {
-               compareDto.setRealHm(kaiJiangHm.toString());
-               compareDto.setQh(kaiJiangHm.getQh());
-            }
-         }
+         HmCache.addPl3Cache(kaiJiangHm);
       }
 
+      String filePath = is3D ? this.fileLocation3d : this.fileLocationPl3;
+      String sheetName = is3D ? "3D" : "排列三";
+      List<Hm> list = is3D ? HmCache.getSdCache() : HmCache.getPl3Cache();
+      EasyExcel.write(filePath, Hm.class).sheet(sheetName).doWrite(list);
+      this.dadiService.updateRealHm(is3D, kaiJiangHm.toString());
+      this.writeTrendDraw(is3D, kaiJiangHm);
+
+      List<HmCache.CompareDto> compareCache = is3D ? HmCache.getSdCompareCache() : HmCache.getPl3CompareCache();
+      if (CollUtil.isNotEmpty(compareCache)) {
+         HmCache.CompareDto compareDto = compareCache.get(compareCache.size() - 1);
+         if (pendingIssue(compareDto, computeQh)) {
+            compareDto.setRealHm(kaiJiangHm.toString());
+            compareDto.setQh(kaiJiangHm.getQh());
+            System.out.println(game + " 50注三码开奖号已写入 期号=" + kaiJiangHm.getQh()
+               + " 开奖=" + kaiJiangHm
+               + " 预测注数=" + betCount(compareDto.getAiRecommendHm()));
+         } else {
+            System.out.println(game + " 50注三码开奖号未写入 期号=" + computeQh
+               + " 最后一行期号=" + (compareDto == null ? "" : compareDto.getQh())
+               + " 已有开奖号=" + (compareDto == null ? "" : compareDto.getRealHm()));
+         }
+      } else {
+         System.out.println(game + " 50注三码开奖号未写入：没有预测行 期号=" + computeQh);
+      }
+
+      this.writeCompareExcel(is3D);
+      return DrawFetch.HIT;
+   }
+
+   /** 节假日没有这一期开奖号时，删掉当天留下的三码、七码、双胆、胆码、大底和大趋势。已开奖的历史不删。 */
+   private void dropCurrentPredictions(boolean is3D, String computeQh) {
+      String game = is3D ? "3D" : "排列三";
+      List<HmCache.CompareDto> compareCache = is3D ? HmCache.getSdCompareCache() : HmCache.getPl3CompareCache();
+      if (CollUtil.isNotEmpty(compareCache)) {
+         HmCache.CompareDto compareDto = compareCache.get(compareCache.size() - 1);
+         if (pendingIssue(compareDto, computeQh)) {
+            compareCache.remove(compareDto);
+            System.out.println(game + " 无开奖，已删除当期三码、七码、双胆、胆码 期号=" + computeQh);
+         }
+      }
+      Flow1000Ranker.dropTrendIssue(is3D ? this.fileLocationTrend3d : this.fileLocationTrendPl3, !is3D, computeQh);
+      this.dadiService.dropPending(is3D, computeQh);
+   }
+
+   private static boolean pendingIssue(HmCache.CompareDto dto, String computeQh) {
+      if (dto == null || StrUtil.isNotBlank(dto.getRealHm())) {
+         return false;
+      }
+      return StrUtil.isBlank(dto.getQh()) || computeQh.equals(StrUtil.trim(dto.getQh()));
+   }
+
+   private void writeCompareExcel(boolean is3D) {
       if (is3D) {
          List<CompareVO> insertList = HmCache.getSdCompareCache()
             .stream()
-            .map(
-               compareDtox -> CompareVO.builder()
-                  .qh(compareDtox.getQh())
-                  .aiHm(compareDtox.getAiHm())
-                  .aiRecommendHm(compareDtox.getAiRecommendHm())
-                  .aiOverfitHm(compareDtox.getAiOverfitHm())
-                  .aiFullHm(compareDtox.getAiFullHm())
-                  .aiDanMaHm(compareDtox.getAiDanMaHm())
-                  .aiShuangDanHm(compareDtox.getAiShuangDanHm())
-                  .aiZuSanHm(StrUtil.blankToDefault(compareDtox.getAiZuSanHm(), RecommendBetUtils.extractZuSanGroups(compareDtox.getAiHm())))
-                  .realHm(compareDtox.getRealHm())
-                  .dingWeiQm(compareDtox.getAiDingWeiHm())
-                  .build()
-            )
+            .map(this::toCompareVo)
             .toList();
          EasyExcel.write(this.fileLocationCompare3d, CompareVO.class).sheet("3D比对结果").doWrite(insertList);
       } else {
          List<CompareVO> insertList = HmCache.getPl3CompareCache()
             .stream()
-            .map(
-               compareDtox -> CompareVO.builder()
-                  .qh(compareDtox.getQh())
-                  .aiHm(compareDtox.getAiHm())
-                  .aiRecommendHm(compareDtox.getAiRecommendHm())
-                  .aiOverfitHm(compareDtox.getAiOverfitHm())
-                  .aiFullHm(compareDtox.getAiFullHm())
-                  .aiDanMaHm(compareDtox.getAiDanMaHm())
-                  .aiShuangDanHm(compareDtox.getAiShuangDanHm())
-                  .aiZuSanHm(StrUtil.blankToDefault(compareDtox.getAiZuSanHm(), RecommendBetUtils.extractZuSanGroups(compareDtox.getAiHm())))
-                  .realHm(compareDtox.getRealHm())
-                  .dingWeiQm(compareDtox.getAiDingWeiHm())
-                  .build()
-            )
+            .map(this::toCompareVo)
             .toList();
          EasyExcel.write(this.fileLocationComparePl3, CompareVO.class).sheet("排列三比对结果").doWrite(insertList);
       }
+   }
+
+   private CompareVO toCompareVo(HmCache.CompareDto compareDtox) {
+      return CompareVO.builder()
+         .qh(compareDtox.getQh())
+         .aiHm(compareDtox.getAiHm())
+         .aiRecommendHm(compareDtox.getAiRecommendHm())
+         .aiOverfitHm(compareDtox.getAiOverfitHm())
+         .aiFullHm(compareDtox.getAiFullHm())
+         .aiDanMaHm(compareDtox.getAiDanMaHm())
+         .aiShuangDanHm(compareDtox.getAiShuangDanHm())
+         .aiZuSanHm(StrUtil.blankToDefault(compareDtox.getAiZuSanHm(), RecommendBetUtils.extractZuSanGroups(compareDtox.getAiHm())))
+         .realHm(compareDtox.getRealHm())
+         .dingWeiQm(compareDtox.getAiDingWeiHm())
+         .build();
+   }
+
+   private static boolean drawListOk(String body, boolean is3D) {
+      JSONObject root = JSON.parseObject(body);
+      if (root == null) {
+         return false;
+      }
+      if (is3D) {
+         Integer state = root.getInteger("state");
+         JSONArray result = root.getJSONArray("result");
+         return (state == null || state == 0) && result != null && !result.isEmpty();
+      }
+      Boolean success = root.getBoolean("success");
+      JSONObject value = root.getJSONObject("value");
+      JSONArray list = value == null ? null : value.getJSONArray("list");
+      return (success == null || success) && list != null && !list.isEmpty();
    }
 
    private void sendEmailCode(String subject, String sendText) throws MessagingException {

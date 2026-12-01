@@ -401,10 +401,48 @@
             padding: 6px 0;
         }
 
+        .predict-copy-cell:has(.sanma-balls) {
+            flex-direction: column;
+            align-items: flex-start;
+            justify-content: flex-start;
+        }
+
         .predict-balls {
             display: flex;
             flex-wrap: wrap;
             justify-content: center;
+        }
+
+        .sanma-balls {
+            display: grid;
+            grid-template-columns: repeat(10, 30px);
+            gap: 4px;
+            justify-content: start;
+            width: max-content;
+            max-width: 100%;
+        }
+
+        .sanma-balls .ball-small {
+            width: 30px;
+            height: 30px;
+            margin: 0;
+            font-size: 12px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .sanma-balls .ball-small.same-order {
+            background: rgba(52, 211, 153, 0.16);
+            color: #bbf7d0;
+            box-shadow: none;
+        }
+
+        .sanma-pairs {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            justify-content: center;
+            max-width: 220px;
+            margin: 0 auto;
         }
 
         .predict-copy-cell .row-copy-btn {
@@ -1522,6 +1560,32 @@
             .sub-tab { flex-shrink: 0; padding: 7px 14px; font-size: 12px; }
             .latest-bar { justify-content: center; padding: 5px 10px; }
             .number-ball { width: 34px; height: 34px; font-size: 17px; }
+            .sanma-balls {
+                grid-template-columns: repeat(5, 32px);
+                gap: 5px;
+            }
+            .sanma-balls .ball-small {
+                width: 32px;
+                height: 32px;
+                font-size: 13px;
+            }
+            .sanma-pairs { max-width: none; justify-content: flex-start; }
+            table.sanma-table { min-width: 0; width: 100%; }
+            table.sanma-table thead { display: none; }
+            table.sanma-table tr {
+                display: block;
+                padding: 8px 4px 12px;
+                border-bottom: 1px solid var(--border);
+            }
+            table.sanma-table td {
+                display: block;
+                width: auto;
+                text-align: left;
+                padding: 4px 8px;
+                border: none;
+            }
+            table.sanma-table td:nth-child(3)::before { content: '开奖 '; color: var(--text-secondary); font-size: 12px; }
+            table.sanma-table td:nth-child(4) { font-weight: 700; }
             .stats { grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 8px; }
             .stat-card { padding: 8px 4px; }
             .stat-value { font-size: 18px; }
@@ -1606,8 +1670,8 @@
                 </div>
                 <div class="toolbar-divider"></div>
                 <div class="compare-tabs">
-                    <button class="compare-tab active" onclick="switchCompareTab('3d', 'sanma', this)">短周期三码</button>
-                    <button class="compare-tab" onclick="switchCompareTab('3d', 'trend', this)">大趋势三码</button>
+                    <button class="compare-tab active" onclick="switchCompareTab('3d', 'sanma', this)">三码</button>
+                    <button class="compare-tab" hidden onclick="switchCompareTab('3d', 'trend', this)">大趋势三码</button>
                     <button class="compare-tab" onclick="switchCompareTab('3d', 'dadi1000', this)">大底1000</button>
                     <button class="compare-tab" onclick="switchCompareTab('3d', 'danma', this)">胆码</button>
                     <button class="compare-tab" onclick="switchCompareTab('3d', 'shuangdan', this)">双胆</button>
@@ -1619,7 +1683,7 @@
             </div>
             <div class="table-container fill-mode" id="sd-predict-table">
                 <table>
-                    <thead id="sd-table-head"><tr><th>AI 预测</th><th>两位组合</th><th>实际开奖</th><th>匹配结果</th></tr></thead>
+                    <thead id="sd-table-head"><tr><th>三码</th><th>两位组合</th><th>实际开奖</th><th>匹配结果</th></tr></thead>
                     <tbody id="sd-table-body"></tbody>
                 </table>
             </div>
@@ -1736,8 +1800,8 @@
                 </div>
                 <div class="toolbar-divider"></div>
                 <div class="compare-tabs">
-                    <button class="compare-tab active" onclick="switchCompareTab('pl3', 'sanma', this)">短周期三码</button>
-                    <button class="compare-tab" onclick="switchCompareTab('pl3', 'trend', this)">大趋势三码</button>
+                    <button class="compare-tab active" onclick="switchCompareTab('pl3', 'sanma', this)">三码</button>
+                    <button class="compare-tab" hidden onclick="switchCompareTab('pl3', 'trend', this)">大趋势三码</button>
                     <button class="compare-tab" onclick="switchCompareTab('pl3', 'dadi1000', this)">大底1000</button>
                     <button class="compare-tab" onclick="switchCompareTab('pl3', 'danma', this)">胆码</button>
                     <button class="compare-tab" onclick="switchCompareTab('pl3', 'shuangdan', this)">双胆</button>
@@ -1750,7 +1814,7 @@
             <div class="table-container fill-mode" id="pl3-predict-table">
                 <table>
                     <thead id="pl3-table-head">
-                    <tr><th>三码预测</th><th>两位组合</th><th>实际开奖</th><th>匹配结果</th></tr>
+                    <tr><th>三码</th><th>两位组合</th><th>实际开奖</th><th>匹配结果</th></tr>
                     </thead>
                     <tbody id="pl3-table-body"></tbody>
                 </table>
@@ -2693,11 +2757,7 @@
             thead.innerHTML = '<tr><th>大趋势三码</th><th>两位组合</th><th>实际开奖</th><th>匹配结果</th></tr>';
             return;
         }
-        if (type === '3d') {
-            thead.innerHTML = '<tr><th>AI 预测</th><th>两位组合</th><th>实际开奖</th><th>匹配结果</th></tr>';
-        } else {
-            thead.innerHTML = '<tr><th>三码预测</th><th>两位组合</th><th>实际开奖</th><th>匹配结果</th></tr>';
-        }
+        thead.innerHTML = '<tr><th>三码</th><th>两位组合</th><th>实际开奖</th><th>匹配结果</th></tr>';
     }
 
     function predictTableColspan(type, compareType) {
@@ -2825,7 +2885,7 @@
     }
 
     function topSanmaBets(itemOrHm, n = 15) {
-        // 优先用后端选出的推荐注（20注，前15注原规则，后5注动态补票）
+        // 优先用后端选出的推荐注（短周期和大趋势都是50注，由当前选出的规则整体出票）
         if (itemOrHm && typeof itemOrHm === 'object') {
             if (itemOrHm.aiRecommendHm) {
                 return String(itemOrHm.aiRecommendHm).split(',')
@@ -3030,13 +3090,19 @@
     }
 
     function formatTopPairs(betsText, realHm) {
-        const tops = topDigitPairs(betsText);
-        if (!tops.length) return '-';
-        return tops.map(item => {
+        const counts = new Map();
+        String(betsText || '').split(',').map(s => s.trim()).filter(Boolean).forEach(code => {
+            pairsInCode(code).forEach(pair => counts.set(pair, (counts.get(pair) || 0) + 1));
+        });
+        const tops = [...counts.entries()].map(([pair, count]) => ({ pair, count }));
+        tops.sort((a, b) => b.count - a.count || (a.pair < b.pair ? -1 : a.pair > b.pair ? 1 : 0));
+        const shown = tops.slice(0, 6);
+        if (!shown.length) return '-';
+        return `<div class="sanma-pairs">${shown.map(item => {
             const hit = !!(realHm && drawHasPair(realHm, item.pair));
             const title = hit ? `出现${item.count}次，已命中` : `出现${item.count}次`;
             return `<span class="pair-chip${hit ? ' hit' : ''}" title="${title}">${item.pair}<span class="pair-count">×${item.count}</span></span>`;
-        }).join('');
+        }).join('')}</div>`;
     }
 
     function formatDingWei(text, realHm) {
@@ -3156,6 +3222,36 @@
         `;
     }
 
+    /** 按时间从早到晚。直选未中不含组选；组选未中只算三位数字没对上，直选也算组选中了。命中含直选和组选。 */
+    function streakStats(items, betsOf) {
+        const rows = items.filter(item => item && item.realHm && betsOf(item));
+        if (rows.length > 1) {
+            const first = parseInt(rows[0].qh, 10);
+            const last = parseInt(rows[rows.length - 1].qh, 10);
+            if (!Number.isNaN(first) && !Number.isNaN(last) && first > last) rows.reverse();
+        }
+        let zxMiss = 0, zxMissMax = 0, grpMiss = 0, grpMissMax = 0, hit = 0, hitMax = 0;
+        rows.forEach(item => {
+            const kind = betsHit(betsOf(item), item.realHm).kind;
+            const zx = kind === 'zx';
+            const grouped = kind === 'zx' || kind === 'group';
+            if (zx) zxMiss = 0;
+            else zxMissMax = Math.max(zxMissMax, ++zxMiss);
+            if (grouped) grpMiss = 0;
+            else grpMissMax = Math.max(grpMissMax, ++grpMiss);
+            if (grouped) hitMax = Math.max(hitMax, ++hit);
+            else hit = 0;
+        });
+        return { zxMissMax, grpMissMax, hitMax };
+    }
+
+    function streakCards(streak) {
+        return `
+            <div class="stat-card"><div class="stat-value">${streak.zxMissMax}</div><div class="stat-label">直选连续最大未命中</div></div>
+            <div class="stat-card"><div class="stat-value">${streak.grpMissMax}</div><div class="stat-label">组选连续最大未命中</div></div>
+            <div class="stat-card"><div class="stat-value">${streak.hitMax}</div><div class="stat-label">连续最大命中(直选+组选)</div></div>`;
+    }
+
     function renderStats(type, compareData, compareType) {
         const el = $(type, 'stats');
         const tab = compareType || compareTabs[type];
@@ -3240,7 +3336,9 @@
             const zxRate = total > 0 ? ((zx / total) * 100).toFixed(1) : 0;
             const groupRate = total > 0 ? ((group / total) * 100).toFixed(1) : 0;
             const bothRate = total > 0 ? ((both / total) * 100).toFixed(1) : 0;
+            const trendStreak = streakStats(compareData, item => item.aiTrendHm);
             el.innerHTML = `
+                ${streakCards(trendStreak)}
                 <div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">已开奖期数</div></div>
                 <div class="stat-card"><div class="stat-value">${zx}/${total}</div><div class="stat-label">直选命中</div></div>
                 <div class="stat-card"><div class="stat-value">${zxRate}%</div><div class="stat-label">直选命中率</div></div>
@@ -3269,7 +3367,9 @@
         const groupCards = tab === 'sanma' ? `
             <div class="stat-card"><div class="stat-value">${sanmaGroup}/${sanmaTotal}</div><div class="stat-label">组选命中</div></div>
             <div class="stat-card"><div class="stat-value">${groupRate}%</div><div class="stat-label">组选命中率</div></div>` : '';
+        const sanmaStreak = tab === 'sanma' ? streakCards(streakStats(compareData, item => topSanmaBets(item))) : '';
         el.innerHTML = `
+            ${sanmaStreak}
             <div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">总期数</div></div>
             <div class="stat-card"><div class="stat-value">${sanmaZx}/${sanmaTotal}</div><div class="stat-label">${zxLabel}</div></div>
             <div class="stat-card"><div class="stat-value">${sanmaRate}%</div><div class="stat-label">${zxRateLabel}</div></div>
@@ -3291,6 +3391,8 @@
         renderStats(type, filteredData, compareType);
         renderQimaPosStats(type, filteredData);
         updatePredictTableHead(type, compareType);
+        const predictTable = document.querySelector('#' + domPrefix(type) + '-predict-table table');
+        if (predictTable) predictTable.classList.toggle('sanma-table', compareType === 'sanma' || compareType === 'trend');
         const tbody = $(type, 'table-body');
         tbody.innerHTML = '';
         if (filteredData.length === 0) {
@@ -3438,10 +3540,11 @@
                     : hit.kind === 'zx' ? 'success' : hit.kind === 'group' ? 'group-hit' : 'fail';
                 const ballsHtml = formatSanmaBalls(displayHm, hit);
                 const pairCell = `<td class="pair-cell">${formatTopPairs(displayHm, item.realHm)}</td>`;
+                const ballClass = (compareType === 'sanma' || compareType === 'trend') ? 'predict-balls sanma-balls' : 'predict-balls';
                 row.innerHTML = `
                     <td>
                         <div class="predict-copy-cell">
-                            <div class="predict-balls">${ballsHtml}</div>
+                            <div class="${ballClass}">${ballsHtml}</div>
                             ${copyText ? '<button type="button" class="dadi-copy-btn row-copy-btn">一键复制</button>' : ''}
                         </div>
                     </td>

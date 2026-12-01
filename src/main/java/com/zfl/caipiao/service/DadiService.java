@@ -235,6 +235,19 @@ public class DadiService {
       EasyExcel.write(filePath, DadiCompareVO.class).sheet(sheetName).doWrite(insertList);
    }
 
+   /** 当期没有开奖号时，删掉还没填开奖号的大底。已开奖的记录保留。 */
+   public void dropPending(boolean is3D, String qh) {
+      List<HmCache.DadiCompareDto> cache = is3D ? HmCache.getSdDadiCompareCache() : HmCache.getPl3DadiCompareCache();
+      String issue = StrUtil.trim(qh);
+      boolean removed = cache.removeIf(d -> d != null
+         && StrUtil.isBlank(d.getRealHm())
+         && (StrUtil.isBlank(d.getQh()) || issue.equals(StrUtil.trim(d.getQh()))));
+      if (removed) {
+         this.writeExcel(is3D);
+         System.out.println((is3D ? "3D" : "排列三") + " 大底 无开奖已删除 期号=" + issue);
+      }
+   }
+
    public void updateRealHm(boolean is3D, String realHm) {
       List<HmCache.DadiCompareDto> cache = is3D ? HmCache.getSdDadiCompareCache() : HmCache.getPl3DadiCompareCache();
       if (!CollUtil.isEmpty(cache) && !StrUtil.isBlank(realHm)) {
