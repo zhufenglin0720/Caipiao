@@ -1553,7 +1553,8 @@ public final class Flow1000Ranker {
             }
         }
         System.out.println(name + " 原方法 " + ALGO_NAMES[best] + " " + csv(makeAlgo(best, digits, end)));
-        Blend blend = blendAt(digits, end);
+        blendLog = true;
+        Blend blend = blendAt(digits, end, name.contains("排列"));
         System.out.println(name + " 调整后 " + blend.note);
         System.out.println(name + " 下一期 " + csv(blend.bets));
     }
@@ -1563,89 +1564,534 @@ public final class Flow1000Ranker {
         String note;
         int baseId;
         int recentId;
+        /** 插在长期方法和尾部方法之间。没有时为 -1。 */
+        int midId = -1;
         int keep;
+        int keepMid;
     }
 
-    /** 总直选、总组选不下降的前提下，用近 15 期直选更高的方法替换尾部注。 */
-    private static Blend blendAt(int[][] digits, int end) {
+    /** 一组混合票在近 500 期上的直选、组选。 */
+    private static final class MixPick {
+        int head;
+        int fill;
+        int keep;
+        int z;
+        int g;
+        int r;
+        int rg;
+        int z30;
+        int g30;
+        /** 来自长期方法的注数。3D 在近期不降的时候优先少留这些。 */
+        int farKeep;
+        /** 插在头尾之间的方法。没有时为 -1。 */
+        int mid = -1;
+        int keepMid;
+        /** 最近两期开奖号出现在上一期票里的期数。 */
+        int prevHit;
+        /** 最近两期开奖号出现在当期票里的期数。 */
+        int sameHit;
+
+        MixPick copy() {
+            MixPick m = new MixPick();
+            m.head = head;
+            m.fill = fill;
+            m.keep = keep;
+            m.z = z;
+            m.g = g;
+            m.r = r;
+            m.rg = rg;
+            m.z30 = z30;
+            m.g30 = g30;
+            m.farKeep = farKeep;
+            m.mid = mid;
+            m.keepMid = keepMid;
+            m.prevHit = prevHit;
+            m.sameHit = sameHit;
+            return m;
+        }
+    }
+
+    /** 福彩3D 换近期方法时，近 500 期直选最多放掉的期数。 */
+    private static final int SD_ZX_DROP = 6;
+    /** 福彩3D 换近期方法时，近 500 期直选+组选最多放掉的期数。 */
+    private static final int SD_GRP_DROP = 8;
+    private static boolean blendLog;
+
+    /**
+     * 先按近 500 期直选、组选留下长期方法，直选和组选都不下降时再用近 15 期更好的方法换尾部。
+     * 福彩3D 可以少留这套长期票里离当期远的注，把空位换成近期规律更贴的方法；
+     * 近 500 期直选最多少 {@link #SD_ZX_DROP} 期，直选+组选最多少 {@link #SD_GRP_DROP} 期。
+     * 排列三直选和直选+组选都不降低。最近两期开奖号都要能在上一期票里找到；
+     * 两两混合盖不住时，把盖住缺期的方法按小段插在中间，并且整窗直选、组选仍不降低。
+     */
+    private static Blend blendAt(int[][] digits, int end, boolean pl3) {
         int from = Math.max(80, end - NEW_BACK);
         int len = end - from;
         int nAlgo = ALGO_NAMES.length;
         int[] draws = new int[len];
-        boolean[][] zx = new boolean[len][nAlgo];
-        boolean[][] grp = new boolean[len][nAlgo];
         int[][][] tickets = new int[len][nAlgo][];
         for (int i = 0; i < len; i++) {
             draws[i] = code(digits[from + i]);
             for (int a = 0; a < nAlgo; a++) {
-                int[] ticket = makeAlgo(a, digits, from + i);
-                tickets[i][a] = ticket;
-                zx[i][a] = has(ticket, draws[i]);
-                grp[i][a] = zx[i][a] || groupHit(ticket, draws[i]);
+                tickets[i][a] = makeAlgo(a, digits, from + i);
             }
         }
-        int base = pickWindow(zx, grp, 0, len, true, 0);
-        int recentFrom = Math.max(0, len - NEW_RECENT);
-        int pureZ = countFlag(zx, base, 0, len);
-        int pureG = countFlag(grp, base, 0, len);
-        int pureR = countFlag(zx, base, recentFrom, len);
-        int pureRg = countFlag(grp, base, recentFrom, len);
-        int bestKeep = 50;
-        int bestRecent = base;
-        int bestZ = pureZ;
-        int bestG = pureG;
-        int bestR = pureR;
-        int bestRg = pureRg;
-        for (int other = 0; other < nAlgo; other++) {
-            if (other == base) {
+        int[] buf = new int[NEW_OUT];
+        boolean[] used = new boolean[1000];
+        int recent15 = Math.max(0, len - NEW_RECENT);
+        int recent30 = Math.max(0, len - 30);
+        int far = bestLongAlgo(tickets, draws, buf, used);
+        MixPick floor = strictFloor(tickets, draws, far, recent15, recent30, buf, used);
+        floor.prevHit = countPrevHit(tickets, draws, floor, buf, used);
+        floor.sameHit = countSameHit(tickets, draws, floor, buf, used);
+        MixPick best = floor;
+        List<MixPick> shown = blendLog ? new ArrayList<>() : null;
+        int[] keeps = {48, 45, 42, 40, 35, 30, 25, 20, 15, 10, 5};
+        MixPick covered = null;
+        MixPick bothPrev = null;
+        for (int head = 0; head < nAlgo; head++) {
+            for (int fill = 0; fill < nAlgo; fill++) {
+                if (fill == head) {
+                    continue;
+                }
+                if (!pl3 && head != far && fill != far) {
+                    continue;
+                }
+                for (int keep : keeps) {
+                    MixPick pick = scoreMix(tickets, draws, head, fill, keep, far, recent15, recent30, buf, used);
+                    boolean holdLong = pick.z >= floor.z && pick.g >= floor.g;
+                    if (pl3) {
+                        pick.prevHit = countPrevHit(tickets, draws, pick, buf, used);
+                        pick.sameHit = countSameHit(tickets, draws, pick, buf, used);
+                        if (holdLong && (covered == null || pick.prevHit > covered.prevHit
+                                || (pick.prevHit == covered.prevHit && betterMix(pick, covered, true)))) {
+                            covered = pick.copy();
+                        }
+                        if (pick.prevHit >= 2 && (bothPrev == null || pick.g > bothPrev.g
+                                || (pick.g == bothPrev.g && pick.z > bothPrev.z)
+                                || (pick.g == bothPrev.g && pick.z == bothPrev.z && betterMix(pick, bothPrev, true)))) {
+                            bothPrev = pick.copy();
+                        }
+                    }
+                    if (!acceptMix(pick, floor, pl3)) {
+                        continue;
+                    }
+                    if (!pl3) {
+                        pick.prevHit = countPrevHit(tickets, draws, pick, buf, used);
+                        pick.sameHit = countSameHit(tickets, draws, pick, buf, used);
+                    }
+                    if (pl3 && !keepsPl3Hits(pick, floor)) {
+                        continue;
+                    }
+                    if (shown != null) {
+                        keepShown(shown, pick, pl3);
+                    }
+                    if (betterMix(pick, best, pl3) && (!pl3 || keepsPl3Hits(pick, floor))) {
+                        best = pick;
+                    }
+                }
+            }
+        }
+        if (pl3 && covered != null && covered.prevHit >= 2 && covered.prevHit > floor.prevHit
+                && (best.prevHit < 2)) {
+            best = covered;
+        }
+        if (pl3 && best.prevHit < 2) {
+            MixPick lifted = liftPrevCoverage(tickets, draws, best, floor, recent15, recent30, buf, used);
+            if (lifted != null) {
+                best = lifted;
+            }
+        }
+        if (blendLog) {
+            String name = pl3 ? "排列三" : "福彩3D";
+            System.out.println(name + " 现行 " + mixText(floor, len) + " 上期找到" + floor.prevHit
+                    + " 当期找到" + floor.sameHit);
+            if (shown != null) {
+                for (MixPick pick : shown) {
+                    System.out.println(name + " 候选 " + mixText(pick, len) + " 上期找到" + pick.prevHit
+                            + " 当期找到" + pick.sameHit);
+                }
+            }
+            if (covered != null) {
+                System.out.println(name + " 上期覆盖 " + mixText(covered, len) + " 上期找到" + covered.prevHit
+                        + " 当期找到" + covered.sameHit);
+            }
+            if (bothPrev != null) {
+                System.out.println(name + " 两期都在上期 " + mixText(bothPrev, len) + " 上期找到" + bothPrev.prevHit
+                        + " 当期找到" + bothPrev.sameHit);
+            }
+            if (pl3) {
+                printPrevAlgos(tickets, draws);
+                System.out.println(name + " 调整 " + mixText(best, len) + " 上期找到" + best.prevHit
+                        + " 当期找到" + best.sameHit);
+            }
+        }
+        Blend blend = new Blend();
+        blend.baseId = best.head;
+        blend.recentId = best.fill;
+        blend.midId = best.mid;
+        blend.keep = best.keep;
+        blend.keepMid = best.keepMid;
+        blend.bets = blendTickets(blend, digits, end);
+        blend.note = "近15 " + best.r + "直" + best.rg + "组 近" + len
+                + " " + best.z + "直" + best.g + "组 保留" + best.keep + "注" + ALGO_NAMES[best.head]
+                + (best.mid >= 0 ? "+" + best.keepMid + "注" + ALGO_NAMES[best.mid] : "")
+                + (best.fill == best.head ? "" : "+" + ALGO_NAMES[best.fill]);
+        return blend;
+    }
+
+    /** 近 500 期直选最多、直选相同再比组选，当作不能整段丢掉的长期方法。 */
+    private static int bestLongAlgo(int[][][] tickets, int[] draws, int[] buf, boolean[] used) {
+        int best = 0;
+        int bestZ = -1;
+        int bestG = -1;
+        for (int a = 0; a < tickets[0].length; a++) {
+            MixPick pure = scoreMix(tickets, draws, a, a, NEW_OUT, a, 0, 0, buf, used);
+            if (pure.z > bestZ || (pure.z == bestZ && pure.g > bestG)) {
+                best = a;
+                bestZ = pure.z;
+                bestG = pure.g;
+            }
+        }
+        return best;
+    }
+
+    /** 直选、组选都不下降，近 15 期直选或组选更高才换尾部。这是优化前的底。 */
+    private static MixPick strictFloor(int[][][] tickets, int[] draws, int far, int recent15, int recent30,
+                                       int[] buf, boolean[] used) {
+        MixPick pure = scoreMix(tickets, draws, far, far, NEW_OUT, far, recent15, recent30, buf, used);
+        MixPick floor = pure;
+        for (int other = 0; other < tickets[0].length; other++) {
+            if (other == far) {
                 continue;
             }
             for (int keep : new int[]{40, 30}) {
-                int z = 0;
-                int g = 0;
-                int r = 0;
-                int rg = 0;
-                for (int i = 0; i < len; i++) {
-                    int[] ticket = mixBets(tickets[i][base], tickets[i][other], keep);
-                    boolean direct = has(ticket, draws[i]);
-                    boolean grouped = direct || groupHit(ticket, draws[i]);
-                    if (direct) {
-                        z++;
-                    }
-                    if (grouped) {
-                        g++;
-                    }
-                    if (i >= recentFrom) {
-                        if (direct) {
-                            r++;
-                        }
-                        if (grouped) {
-                            rg++;
-                        }
-                    }
+                MixPick pick = scoreMix(tickets, draws, far, other, keep, far, recent15, recent30, buf, used);
+                if (pick.z < pure.z || pick.g < pure.g) {
+                    continue;
                 }
-                boolean keepRate = z >= pureZ && g >= pureG;
-                boolean betterRecent = r > bestR || (r == bestR && rg > bestRg);
-                if (keepRate && betterRecent) {
-                    bestKeep = keep;
-                    bestRecent = other;
-                    bestZ = z;
-                    bestG = g;
-                    bestR = r;
-                    bestRg = rg;
+                if (pick.r > floor.r || (pick.r == floor.r && pick.rg > floor.rg)) {
+                    floor = pick;
                 }
             }
         }
-        int recent = bestRecent;
-        Blend blend = new Blend();
-        blend.baseId = base;
-        blend.recentId = recent;
-        blend.keep = bestKeep;
-        blend.bets = mixBets(makeAlgo(base, digits, end), makeAlgo(recent, digits, end), bestKeep);
-        blend.note = "近15 " + bestR + "直" + bestRg + "组 近" + len
-                + " " + bestZ + "直" + bestG + "组 保留" + bestKeep + "注" + ALGO_NAMES[base]
-                + (recent == base ? "" : "+" + ALGO_NAMES[recent]);
-        return blend;
+        return floor;
+    }
+
+    private static MixPick scoreMix(int[][][] tickets, int[] draws, int head, int fill, int keep, int far,
+                                    int recent15, int recent30, int[] buf, boolean[] used) {
+        MixPick pick = new MixPick();
+        pick.head = head;
+        pick.fill = fill;
+        pick.keep = keep;
+        pick.farKeep = head == far ? Math.min(keep, NEW_OUT) : Math.max(0, NEW_OUT - keep);
+        int len = draws.length;
+        for (int i = 0; i < len; i++) {
+            int n = mixInto(tickets[i][head], tickets[i][fill], keep, buf, used);
+            boolean direct = containsId(buf, n, draws[i]);
+            boolean grouped = direct || containsGroup(buf, n, draws[i]);
+            if (direct) {
+                pick.z++;
+            }
+            if (grouped) {
+                pick.g++;
+            }
+            if (i >= recent30) {
+                if (direct) {
+                    pick.z30++;
+                }
+                if (grouped) {
+                    pick.g30++;
+                }
+            }
+            if (i >= recent15) {
+                if (direct) {
+                    pick.r++;
+                }
+                if (grouped) {
+                    pick.rg++;
+                }
+            }
+        }
+        return pick;
+    }
+
+    /** 3D 要近期更好，并且整窗命中少掉的期数停在限额内。排列三整窗直选、组选都不能少。 */
+    private static boolean acceptMix(MixPick pick, MixPick floor, boolean pl3) {
+        if (pl3) {
+            return pick.z >= floor.z && pick.g >= floor.g
+                    && (pick.r > floor.r || pick.rg > floor.rg || pick.z > floor.z || pick.g > floor.g
+                    || pick.z30 > floor.z30 || pick.g30 > floor.g30);
+        }
+        if (pick.z < floor.z - SD_ZX_DROP || pick.g < floor.g - SD_GRP_DROP) {
+            return false;
+        }
+        if (pick.g30 < floor.g30 - 2) {
+            return false;
+        }
+        return pick.rg > floor.rg || (pick.rg == floor.rg && pick.r > floor.r);
+    }
+
+    /** 排列三最近两期已经在上一期票里、或在当期票里的，优化后都要留住。 */
+    private static boolean keepsPl3Hits(MixPick pick, MixPick floor) {
+        if (floor.prevHit >= 2 && pick.prevHit < 2) {
+            return false;
+        }
+        return floor.sameHit < 2 || pick.sameHit >= 2;
+    }
+
+    private static boolean betterMix(MixPick pick, MixPick floor, boolean pl3) {
+        if (pl3) {
+            if (pick.r != floor.r) {
+                return pick.r > floor.r;
+            }
+            if (pick.rg != floor.rg) {
+                return pick.rg > floor.rg;
+            }
+            if (pick.z != floor.z) {
+                return pick.z > floor.z;
+            }
+            if (pick.g != floor.g) {
+                return pick.g > floor.g;
+            }
+            if (pick.z30 != floor.z30) {
+                return pick.z30 > floor.z30;
+            }
+            return pick.g30 > floor.g30;
+        }
+        if (pick.rg != floor.rg) {
+            return pick.rg > floor.rg;
+        }
+        if (pick.r != floor.r) {
+            return pick.r > floor.r;
+        }
+        if (pick.g30 != floor.g30) {
+            return pick.g30 > floor.g30;
+        }
+        if (pick.z30 != floor.z30) {
+            return pick.z30 > floor.z30;
+        }
+        if (pick.g != floor.g) {
+            return pick.g > floor.g;
+        }
+        if (pick.z != floor.z) {
+            return pick.z > floor.z;
+        }
+        return pick.farKeep < floor.farKeep;
+    }
+
+    private static void keepShown(List<MixPick> top, MixPick pick, boolean pl3) {
+        MixPick copy = pick.copy();
+        int at = 0;
+        while (at < top.size() && !betterMix(copy, top.get(at), pl3)) {
+            at++;
+        }
+        top.add(at, copy);
+        if (top.size() > 8) {
+            top.remove(top.size() - 1);
+        }
+    }
+
+    private static String mixText(MixPick pick, int len) {
+        return "近15 " + pick.r + "直" + pick.rg + "组 近30 " + pick.z30 + "直" + pick.g30
+                + "组 近" + len + " " + pick.z + "直" + pick.g + "组 保留" + pick.keep + "注"
+                + ALGO_NAMES[pick.head]
+                + (pick.mid >= 0 ? "+" + pick.keepMid + "注" + ALGO_NAMES[pick.mid] : "")
+                + (pick.fill == pick.head ? "" : "+" + ALGO_NAMES[pick.fill])
+                + " 远注" + pick.farKeep;
+    }
+
+    /**
+     * 两两混合盖不住最近两期时，把能盖住缺期的方法插进中间。
+     * 只留下近 500 期直选、组选都不低于现行的插法。
+     */
+    private static MixPick liftPrevCoverage(int[][][] tickets, int[] draws, MixPick base, MixPick floor,
+                                            int recent15, int recent30, int[] buf, boolean[] used) {
+        int len = draws.length;
+        boolean[] donor = new boolean[tickets[0].length];
+        int missing = 0;
+        for (int k = 0; k < 2; k++) {
+            int drawAt = len - 1 - k;
+            int ticketAt = drawAt - 1;
+            if (ticketAt < 0) {
+                continue;
+            }
+            int n = mix3Into(tickets[ticketAt][base.head], null, tickets[ticketAt][base.fill],
+                    base.keep, 0, buf, used);
+            if (containsGroup(buf, n, draws[drawAt])) {
+                continue;
+            }
+            missing++;
+            for (int a = 0; a < donor.length; a++) {
+                if (a == base.head || a == base.fill) {
+                    continue;
+                }
+                int[] ids = tickets[ticketAt][a];
+                int count = ids == null ? 0 : ids.length;
+                if (containsGroup(ids, count, draws[drawAt])) {
+                    donor[a] = true;
+                }
+            }
+        }
+        if (missing == 0) {
+            return null;
+        }
+        MixPick found = null;
+        int[] keepBases = {40, 35, 32, 30, 28, 25, 22, 20, 15, 10};
+        int[] keepMids = {40, 30, 25, 20, 15, 12, 10, 8, 6, 5, 3};
+        for (int a = 0; a < donor.length; a++) {
+            if (!donor[a]) {
+                continue;
+            }
+            for (int keepBase : keepBases) {
+                for (int keepMid : keepMids) {
+                    if (keepBase + keepMid > NEW_OUT) {
+                        continue;
+                    }
+                    MixPick pick = scoreMix3(tickets, draws, base.head, a, base.fill, keepBase, keepMid,
+                            recent15, recent30, buf, used);
+                    if (pick.z < floor.z || pick.g < floor.g) {
+                        continue;
+                    }
+                    pick.prevHit = countPrevHit(tickets, draws, pick, buf, used);
+                    if (pick.prevHit < 2) {
+                        continue;
+                    }
+                    pick.sameHit = countSameHit(tickets, draws, pick, buf, used);
+                    if (found == null || betterMix(pick, found, true)) {
+                        found = pick;
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    private static MixPick scoreMix3(int[][][] tickets, int[] draws, int head, int mid, int fill,
+                                     int keep, int keepMid, int recent15, int recent30, int[] buf, boolean[] used) {
+        MixPick pick = new MixPick();
+        pick.head = head;
+        pick.mid = mid;
+        pick.fill = fill;
+        pick.keep = keep;
+        pick.keepMid = keepMid;
+        pick.farKeep = keep;
+        int len = draws.length;
+        for (int i = 0; i < len; i++) {
+            int n = mix3Into(tickets[i][head], tickets[i][mid], tickets[i][fill], keep, keepMid, buf, used);
+            boolean direct = containsId(buf, n, draws[i]);
+            boolean grouped = direct || containsGroup(buf, n, draws[i]);
+            if (direct) {
+                pick.z++;
+            }
+            if (grouped) {
+                pick.g++;
+            }
+            if (i >= recent30) {
+                if (direct) {
+                    pick.z30++;
+                }
+                if (grouped) {
+                    pick.g30++;
+                }
+            }
+            if (i >= recent15) {
+                if (direct) {
+                    pick.r++;
+                }
+                if (grouped) {
+                    pick.rg++;
+                }
+            }
+        }
+        return pick;
+    }
+
+    /** 最近两期开奖号分别落在哪些方法的上一期票里。只在回测打印时用。 */
+    private static void printPrevAlgos(int[][][] tickets, int[] draws) {
+        int len = draws.length;
+        for (int k = 0; k < 2; k++) {
+            int drawAt = len - 1 - k;
+            int ticketAt = drawAt - 1;
+            if (ticketAt < 0) {
+                continue;
+            }
+            StringBuilder line = new StringBuilder();
+            line.append("排列三 开奖").append(String.format(Locale.ROOT, "%03d", draws[drawAt])).append(" 上一期组选:");
+            int directN = 0;
+            for (int a = 0; a < tickets[ticketAt].length; a++) {
+                int[] ids = tickets[ticketAt][a];
+                int n = ids == null ? 0 : ids.length;
+                boolean grouped = containsGroup(ids, n, draws[drawAt]);
+                boolean direct = containsId(ids, n, draws[drawAt]);
+                if (direct) {
+                    directN++;
+                }
+                if (grouped) {
+                    line.append(' ').append(ALGO_NAMES[a]).append(direct ? "(直)" : "");
+                }
+            }
+            line.append(" 直选方法数").append(directN);
+            System.out.println(line);
+        }
+    }
+
+    /** 最近两期的开奖号，是否出现在各自上一期开出的票里。 */
+    private static int countPrevHit(int[][][] tickets, int[] draws, MixPick pick, int[] buf, boolean[] used) {
+        int n = 0;
+        int len = draws.length;
+        for (int k = 0; k < 2; k++) {
+            int drawAt = len - 1 - k;
+            int ticketAt = drawAt - 1;
+            if (ticketAt < 0) {
+                continue;
+            }
+            int count = mix3Into(tickets[ticketAt][pick.head],
+                    pick.mid >= 0 ? tickets[ticketAt][pick.mid] : null,
+                    tickets[ticketAt][pick.fill], pick.keep, pick.keepMid, buf, used);
+            if (containsGroup(buf, count, draws[drawAt])) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** 最近两期的开奖号，是否出现在当期票里。 */
+    private static int countSameHit(int[][][] tickets, int[] draws, MixPick pick, int[] buf, boolean[] used) {
+        int n = 0;
+        int len = draws.length;
+        for (int k = 0; k < 2; k++) {
+            int at = len - 1 - k;
+            if (at < 0) {
+                continue;
+            }
+            int count = mix3Into(tickets[at][pick.head],
+                    pick.mid >= 0 ? tickets[at][pick.mid] : null,
+                    tickets[at][pick.fill], pick.keep, pick.keepMid, buf, used);
+            if (containsGroup(buf, count, draws[at])) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    private static boolean containsId(int[] ids, int n, int id) {
+        for (int i = 0; i < n; i++) {
+            if (ids[i] == id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsGroup(int[] ids, int n, int id) {
+        int g = groupKey(id);
+        for (int i = 0; i < n; i++) {
+            if (groupKey(ids[i]) == g) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** byDirect 为真时按窗口直选、组选选；否则在直选不少于 base 的方法里，按近 15 期直选、组选选。 */
@@ -1692,28 +2138,80 @@ public final class Flow1000Ranker {
         return n;
     }
 
+    private static int[] blendTickets(Blend blend, int[][] digits, int end) {
+        int[] mid = blend.midId >= 0 ? makeAlgo(blend.midId, digits, end) : null;
+        return mixBets(makeAlgo(blend.baseId, digits, end), mid, makeAlgo(blend.recentId, digits, end),
+                blend.keep, blend.keepMid);
+    }
+
     private static int[] mixBets(int[] base, int[] extra, int keepBase) {
+        return mixBets(base, null, extra, keepBase, 0);
+    }
+
+    private static int[] mixBets(int[] base, int[] mid, int[] extra, int keepBase, int keepMid) {
         int[] out = new int[NEW_OUT];
         boolean[] used = new boolean[1000];
+        int f = mix3Into(base, mid, extra, keepBase, keepMid, out, used);
+        return Arrays.copyOf(out, f);
+    }
+
+    /** 和 mixBets 同一套填法，写进已有数组，避免选规则时反复分配。 */
+    private static int mixInto(int[] base, int[] extra, int keepBase, int[] out, boolean[] used) {
+        return mix3Into(base, null, extra, keepBase, 0, out, used);
+    }
+
+    /** 先留长期方法，再留一小段补上期的方法，剩下用近期方法填满。 */
+    private static int mix3Into(int[] base, int[] mid, int[] extra, int keepBase, int keepMid,
+                                int[] out, boolean[] used) {
+        Arrays.fill(used, false);
         int f = 0;
-        int n = Math.min(Math.max(0, keepBase), base == null ? 0 : base.length);
-        for (int i = 0; i < n && f < NEW_OUT; i++) {
-            f = addPlain(out, used, f, base[i]);
+        f = takeMix(base, keepBase, out, used, f);
+        if (mid != null && keepMid > 0) {
+            f = takeMix(mid, keepMid, out, used, f);
         }
-        if (keepBase < NEW_OUT && extra != null) {
+        if ((keepBase < NEW_OUT) && extra != null) {
             for (int id : extra) {
                 if (f >= NEW_OUT) {
                     break;
                 }
-                f = addPlain(out, used, f, id);
+                f = putMix(out, used, f, id);
             }
         }
-        if (base != null) {
-            for (int i = n; i < base.length && f < NEW_OUT; i++) {
-                f = addPlain(out, used, f, base[i]);
-            }
+        f = takeRest(base, out, used, f);
+        if (mid != null) {
+            f = takeRest(mid, out, used, f);
         }
-        return Arrays.copyOf(out, f);
+        return f;
+    }
+
+    private static int takeMix(int[] src, int keep, int[] out, boolean[] used, int f) {
+        int n = Math.min(Math.max(0, keep), src == null ? 0 : src.length);
+        for (int i = 0; i < n && f < NEW_OUT; i++) {
+            f = putMix(out, used, f, src[i]);
+        }
+        return f;
+    }
+
+    private static int takeRest(int[] src, int[] out, boolean[] used, int f) {
+        if (src == null) {
+            return f;
+        }
+        for (int id : src) {
+            if (f >= NEW_OUT) {
+                break;
+            }
+            f = putMix(out, used, f, id);
+        }
+        return f;
+    }
+
+    private static int putMix(int[] out, boolean[] used, int f, int id) {
+        if (id < 0 || id >= used.length || used[id]) {
+            return f;
+        }
+        used[id] = true;
+        out[f] = id;
+        return f + 1;
     }
 
     /**
@@ -1737,7 +2235,7 @@ public final class Flow1000Ranker {
                 rememberShort(pl3, cache.note);
                 return cache.bets;
             }
-            Blend blend = blendAt(digits, end);
+            Blend blend = blendAt(digits, end, pl3);
             int[] now = blend.bets;
             String note = blend.note;
             rememberShort(pl3, note);
@@ -6525,7 +7023,17 @@ public final class Flow1000Ranker {
             walkLate("排列三", pl, true);
             return;
         }
-        if (args != null && args.length > 0 && "algos".equals(args[0])) {
+        if (args != null && args.length > 0 && ("algos".equals(args[0]) || "near".equals(args[0]))) {
+            if ("near".equals(args[0])) {
+                blendLog = true;
+                Blend sdBlend = blendAt(sd, sd.length, false);
+                System.out.println("福彩3D 调整后 " + sdBlend.note);
+                System.out.println("福彩3D 下一期 " + csv(sdBlend.bets));
+                Blend plBlend = blendAt(pl, pl.length, true);
+                System.out.println("排列三 调整后 " + plBlend.note);
+                System.out.println("排列三 下一期 " + csv(plBlend.bets));
+                return;
+            }
             printAlgos("福彩3D", sd);
             printAlgos("排列三", pl);
             return;
@@ -9019,7 +9527,7 @@ public final class Flow1000Ranker {
     /** 用最终出号重写对比表里的三码。已开期数计直选和组选。 */
     /**
      * 按当前留下的算法重写最近 500 期三码。每一期只用该期开奖前的数据。
-     * 福彩3D 用重邻孤，排列三用位差。未开奖的一行写成下一期 50 注。
+     * 福彩3D 少留远期注、换进近期方法。排列三直组和最近两期的上期命中都不降低。未开奖的一行写成下一期 50 注。
      */
     private static void regenFiftyHistory(StringBuilder sb, String name, boolean pl3, String ascFile,
                                           String compareFile, String sheet) throws Exception {
@@ -9060,34 +9568,40 @@ public final class Flow1000Ranker {
                 qhIndex.put(qh.substring(2), i);
             }
         }
-        Blend recipe = blendAt(digits, digits.length);
+        Blend recipe = blendAt(digits, digits.length, pl3);
         int from = Math.max(40, digits.length - HISTORY_KEEP);
         List<CompareVO> rows = EasyExcel.read(compareFile).head(CompareVO.class).sheet().doReadSync();
         int changed = 0;
         int scored = 0;
         int zx = 0;
         int grp = 0;
-        String nextBets = csv(mixBets(makeAlgo(recipe.baseId, digits, digits.length),
-                makeAlgo(recipe.recentId, digits, digits.length), recipe.keep));
+        String nextBets = csv(blendTickets(recipe, digits, digits.length));
+        String lastIssue = issues.get(issues.size() - 1);
         for (CompareVO row : rows) {
             if (row == null) {
                 continue;
             }
             String qh = trimToEmpty(row.getQh());
             Integer idx = qh.isEmpty() ? null : qhIndex.get(qh);
-            if (trimToEmpty(row.getRealHm()).isEmpty()) {
-                row.setAiRecommendHm(nextBets);
-                changed++;
+            if (idx == null) {
+                if (trimToEmpty(row.getRealHm()).isEmpty() || laterIssue(qh, lastIssue)) {
+                    if (!nextBets.equals(trimToEmpty(row.getAiHm()))
+                            || !nextBets.equals(trimToEmpty(row.getAiRecommendHm()))) {
+                        changed++;
+                    }
+                    row.setAiHm(nextBets);
+                    row.setAiRecommendHm(nextBets);
+                }
                 continue;
             }
-            if (idx == null || idx < from) {
+            if (idx < from) {
                 continue;
             }
-            String bets = csv(mixBets(makeAlgo(recipe.baseId, digits, idx),
-                    makeAlgo(recipe.recentId, digits, idx), recipe.keep));
-            if (!bets.equals(trimToEmpty(row.getAiRecommendHm()))) {
+            String bets = csv(blendTickets(recipe, digits, idx));
+            if (!bets.equals(trimToEmpty(row.getAiHm())) || !bets.equals(trimToEmpty(row.getAiRecommendHm()))) {
                 changed++;
             }
+            row.setAiHm(bets);
             row.setAiRecommendHm(bets);
             int id = codeOf(row.getRealHm());
             if (id < 0) {
@@ -9108,6 +9622,28 @@ public final class Flow1000Ranker {
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         sb.append(String.format(Locale.ROOT, "%s %s 重写%d行，已开%d期 %d直%d组 下一期已写入%n",
                 name, recipe.note, changed, scored, zx, grp));
+    }
+
+    /** 期号比最后一期已开奖更大。表里的 26322 和文本里的 2026321 按去掉世纪后的期号比。 */
+    private static boolean laterIssue(String qh, String lastIssue) {
+        long q = issueKey(qh);
+        long last = issueKey(lastIssue);
+        return q > 0 && last > 0 && q > last;
+    }
+
+    private static long issueKey(String qh) {
+        if (qh == null || qh.isEmpty() || !qh.chars().allMatch(Character::isDigit)) {
+            return -1;
+        }
+        String s = qh;
+        if (s.startsWith("20") && s.length() > 5) {
+            s = s.substring(2);
+        }
+        try {
+            return Long.parseLong(s);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     private static void regenSanma(StringBuilder sb, String name, boolean pl3, String histFile,
