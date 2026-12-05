@@ -73,6 +73,9 @@ public class HmCache {
                if (compareDto.getQh() != null) {
                   last.setQh(compareDto.getQh());
                }
+               if (compareDto.getAiPlusHm() != null) {
+                  last.setAiPlusHm(compareDto.getAiPlusHm());
+               }
 
                return;
             }
@@ -138,6 +141,7 @@ public class HmCache {
       private String aiDanMaHm;
       private String aiShuangDanHm;
       private String aiDingWeiHm;
+      private String aiPlusHm;
       private String realHm;
       public String getQh() {
          return this.qh;
@@ -165,6 +169,9 @@ public class HmCache {
       }
       public String getAiDingWeiHm() {
          return this.aiDingWeiHm;
+      }
+      public String getAiPlusHm() {
+         return this.aiPlusHm;
       }
       public String getRealHm() {
          return this.realHm;
@@ -203,6 +210,10 @@ public class HmCache {
       }
       public HmCache.CompareDto setAiDingWeiHm(final String aiDingWeiHm) {
          this.aiDingWeiHm = aiDingWeiHm;
+         return this;
+      }
+      public HmCache.CompareDto setAiPlusHm(final String aiPlusHm) {
+         this.aiPlusHm = aiPlusHm;
          return this;
       }
       public HmCache.CompareDto setRealHm(final String realHm) {
@@ -325,6 +336,8 @@ public class HmCache {
             + this.getAiShuangDanHm()
             + ", aiDingWeiHm="
             + this.getAiDingWeiHm()
+            + ", aiPlusHm="
+            + this.getAiPlusHm()
             + ", realHm="
             + this.getRealHm()
             + ")";

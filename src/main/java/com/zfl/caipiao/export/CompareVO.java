@@ -45,4 +45,7 @@ public class CompareVO {
     @ExcelProperty("真实号码")
     private String realHm;
 
+    @ExcelProperty("本期加前期")
+    private String aiPlusHm;
+
 }

@@ -59,6 +59,7 @@ public class AppStarter implements ApplicationRunner {
                   .setAiZuSanHm(compareVO.getAiZuSanHm())
                   .setRealHm(compareVO.getRealHm())
                   .setAiDingWeiHm(compareVO.getDingWeiQm())
+                  .setAiPlusHm(compareVO.getAiPlusHm())
             )
             .toList()
       );
@@ -79,6 +80,7 @@ public class AppStarter implements ApplicationRunner {
                   .setAiZuSanHm(compareVO.getAiZuSanHm())
                   .setRealHm(compareVO.getRealHm())
                   .setAiDingWeiHm(compareVO.getDingWeiQm())
+                  .setAiPlusHm(compareVO.getAiPlusHm())
             )
             .toList()
       );

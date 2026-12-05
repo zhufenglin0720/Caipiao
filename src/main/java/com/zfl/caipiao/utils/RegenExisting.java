@@ -43,11 +43,20 @@ public final class RegenExisting {
         System.out.println("排三历史 " + pl.issues.size() + " 期 首=" + pl.issues.get(0) + " 末=" + pl.issues.get(pl.issues.size() - 1));
         if (args != null && args.length > 0 && "sanma".equals(args[0])) {
             int last = 0;
+            String only = "";
             if (args.length > 1) {
-                last = Integer.parseInt(args[1]);
+                if ("3d".equals(args[1]) || "pl3".equals(args[1])) {
+                    only = args[1];
+                } else {
+                    last = Integer.parseInt(args[1]);
+                }
             }
-            regenSanma("福彩3D", SD_COMPARE, sd, false, last, last > 0);
-            regenSanma("排列三", PL_COMPARE, pl, true, last, last > 0);
+            if (!"pl3".equals(only)) {
+                regenSanma("福彩3D", SD_COMPARE, sd, false, last, last > 0);
+            }
+            if (!"3d".equals(only)) {
+                regenSanma("排列三", PL_COMPARE, pl, true, last, last > 0);
+            }
             System.out.println("三码写回完成。重启应用后页面会读到新表。");
             return;
         }
@@ -127,6 +136,7 @@ public final class RegenExisting {
             start = Math.max(1, sheet.rows.size() - lastN);
             System.out.println(name + " 用当前近10规则回放表尾" + lastN + "期");
         }
+        sheet.rows.get(0).put("K", "本期加前期");
         for (int i = start; i < sheet.rows.size(); i++) {
             Map<String, String> row = sheet.rows.get(i);
             String qh = row.getOrDefault("A", "").trim();
@@ -141,7 +151,11 @@ public final class RegenExisting {
             }
             row.put("B", pack.sanma);
             row.put("C", pack.sanma);
+            row.put("K", pack.plus);
             updated++;
+            if (updated % 25 == 0) {
+                System.out.println(name + " 三码已重写 " + updated + " 行");
+            }
             String real = row.getOrDefault("J", "").trim();
             if (real.length() >= 3 && real.chars().allMatch(Character::isDigit)) {
                 judged++;
@@ -172,7 +186,7 @@ public final class RegenExisting {
             Map<String, String> now = backRows.get(i);
             for (Map.Entry<String, String> e : old.entrySet()) {
                 String col = e.getKey();
-                if ("B".equals(col) || "C".equals(col)) {
+                if ("B".equals(col) || "C".equals(col) || "K".equals(col)) {
                     continue;
                 }
                 if (!same(e.getValue(), now.get(col))) {
@@ -215,11 +229,30 @@ public final class RegenExisting {
         }
         Pack pack = new Pack();
         pack.future = future;
-        pack.sanma = Flow1000Ranker.csv(lockLatest
+        int[] now = lockLatest
                 ? Flow1000Ranker.sanmaLocked(hist.digits, prefix, pl3)
-                : Flow1000Ranker.sanma(prefix, pl3));
+                : Flow1000Ranker.sanma(prefix, pl3);
+        pack.sanma = Flow1000Ranker.csv(now);
+        if (lockLatest) {
+            int[][] earlier = prefix.length > 40 ? copyPrefix(hist.digits, prefix.length - 1) : new int[0][];
+            int[] prev = earlier.length < 40 ? new int[0] : Flow1000Ranker.sanmaLocked(hist.digits, earlier, pl3);
+            pack.plus = joinCsv(pack.sanma, Flow1000Ranker.csv(prev));
+        } else {
+            pack.plus = Flow1000Ranker.csv(Flow1000Ranker.sanmaPlusPrev(prefix, pl3));
+        }
         CACHE.put(key, pack);
         return pack;
+    }
+
+    private static String joinCsv(String now, String prev) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        for (String part : (now + "," + prev).split(",")) {
+            String t = part.trim();
+            if (t.length() == 3) {
+                out.add(t);
+            }
+        }
+        return String.join(",", out);
     }
 
     private static boolean hasId(String csv, int id) {
@@ -499,6 +532,7 @@ public final class RegenExisting {
     private static final class Pack {
         boolean future;
         String sanma;
+        String plus;
         String pool500;
         String pool1000;
         String dan;

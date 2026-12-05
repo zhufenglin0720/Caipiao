@@ -135,12 +135,55 @@ public final class Flow1000Ranker {
         return sb.toString();
     }
 
+    /** 本期 50 注。页面三码列用这个。 */
     public static int[] sanma(int[][] digits, boolean pl3) {
         if (digits == null || digits.length < 40) {
             return new int[0];
         }
+        return shiftSanma(digits, digits.length, pl3);
+    }
+
+    /**
+     * 本期 50 注排在前面，再拼上一期那 50 注里还没出现的号。
+     * 上一期只用再往前一期的开奖，不把刚开出的号码算进去。
+     */
+    public static int[] sanmaPlusPrev(int[][] digits, boolean pl3) {
+        if (digits == null || digits.length < 40) {
+            return new int[0];
+        }
         int end = digits.length;
-        return shiftSanma(digits, end, pl3);
+        int[] prev = new int[0];
+        if (end > 40) {
+            prev = shiftSanma(Arrays.copyOf(digits, end - 1), end - 1, pl3);
+        }
+        int[] now = shiftSanma(digits, end, pl3);
+        return unionTickets(now, prev);
+    }
+
+    /** 先留本期，再补上一期里没有的号。 */
+    private static int[] unionTickets(int[] now, int[] prev) {
+        boolean[] used = new boolean[1000];
+        int nNow = now == null ? 0 : now.length;
+        int nPrev = prev == null ? 0 : prev.length;
+        int[] out = new int[nNow + nPrev];
+        int f = 0;
+        f = appendTickets(out, used, f, now);
+        f = appendTickets(out, used, f, prev);
+        return Arrays.copyOf(out, f);
+    }
+
+    private static int appendTickets(int[] out, boolean[] used, int f, int[] src) {
+        if (src == null) {
+            return f;
+        }
+        for (int id : src) {
+            if (id < 0 || id > 999 || used[id]) {
+                continue;
+            }
+            used[id] = true;
+            out[f++] = id;
+        }
+        return f;
     }
 
     /**
@@ -629,7 +672,7 @@ public final class Flow1000Ranker {
         int[] bets;
     }
 
-    private static FiftyPick sdFiftyShort, plFiftyShort, sdFiftyTrend, plFiftyTrend;
+    private static FiftyPick sdFiftyShort, plFiftyShort, sdFiftyOlder, plFiftyOlder, sdFiftyTrend, plFiftyTrend;
 
     /** 一套窗口、衰减、冷热和平移在评估期内每期每位的数字排序和分。 */
     private static final class FiftyPack {
@@ -2223,17 +2266,17 @@ public final class Flow1000Ranker {
             return clipSanma(base20(digits, end, pl3));
         }
         int mark = shortMark(digits, end);
-        FiftyPick cache = pl3 ? plFiftyShort : sdFiftyShort;
-        if (cache != null && cache.n == end && cache.mark == mark && cache.bets != null) {
-            rememberShort(pl3, cache.note);
-            return cache.bets;
+        FiftyPick cached = cachedFifty(end, mark, pl3);
+        if (cached != null) {
+            rememberShort(pl3, cached.note);
+            return cached.bets;
         }
         Object lock = pl3 ? PL_SHORT_LOCK : SD_SHORT_LOCK;
         synchronized (lock) {
-            cache = pl3 ? plFiftyShort : sdFiftyShort;
-            if (cache != null && cache.n == end && cache.mark == mark && cache.bets != null) {
-                rememberShort(pl3, cache.note);
-                return cache.bets;
+            cached = cachedFifty(end, mark, pl3);
+            if (cached != null) {
+                rememberShort(pl3, cached.note);
+                return cached.bets;
             }
             Blend blend = blendAt(digits, end, pl3);
             int[] now = blend.bets;
@@ -2245,12 +2288,27 @@ public final class Flow1000Ranker {
             picked.note = note;
             picked.bets = now;
             if (pl3) {
+                plFiftyOlder = plFiftyShort;
                 plFiftyShort = picked;
             } else {
+                sdFiftyOlder = sdFiftyShort;
                 sdFiftyShort = picked;
             }
             return now;
         }
+    }
+
+    /** 最近两次出票都留着，本期 50 和上一期 50 不用各算一遍。 */
+    private static FiftyPick cachedFifty(int end, int mark, boolean pl3) {
+        FiftyPick cache = pl3 ? plFiftyShort : sdFiftyShort;
+        if (cache != null && cache.n == end && cache.mark == mark && cache.bets != null) {
+            return cache;
+        }
+        FiftyPick older = pl3 ? plFiftyOlder : sdFiftyOlder;
+        if (older != null && older.n == end && older.mark == mark && older.bets != null) {
+            return older;
+        }
+        return null;
     }
 
     /**

@@ -93,6 +93,7 @@ public class DataController {
          Map<String, String> map = new HashMap<>();
          map.put("qh", dto.getQh());
          map.put("aiRecommendHm", firstRecommend(dto));
+         map.put("aiPlusHm", dto.getAiPlusHm());
          map.put("aiOverfitHm", dto.getAiOverfitHm());
          map.put("aiDadiHm", resolveDadi(dto, ix == pendingIdx ? pendingDadi : null, byQh, byReal));
          map.put("aiDadi1000Hm", resolveDadi1000(dto, ix == pendingIdx ? pendingDadi1000 : null, byQh1000, byReal1000));

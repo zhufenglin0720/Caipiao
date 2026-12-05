@@ -66,6 +66,20 @@ public final class RecommendBetUtils {
       return Flow1000Ranker.csv(Flow1000Ranker.sanma(Flow1000Ranker.matrix(codes), pl3));
    }
 
+   /** 本期 50 注加上一期 50 注，重复号只留一次。 */
+   public static String pickPlusBets(List<Hm> draws, boolean pl3) {
+      if (draws == null || draws.size() < 40) {
+         return "";
+      }
+      List<String> codes = new ArrayList<>(draws.size());
+      for (Hm hm : draws) {
+         if (hm != null) {
+            codes.add(hm.toString());
+         }
+      }
+      return Flow1000Ranker.csv(Flow1000Ranker.sanmaPlusPrev(Flow1000Ranker.matrix(codes), pl3));
+   }
+
    public static String pickRecommendBets(String pred, List<HmCache.CompareDto> history, String overfitPool, boolean pl3) {
       int[][] fromCompare = digitsFromCompares(history);
       if (fromCompare.length >= 40) {

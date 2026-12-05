@@ -102,6 +102,7 @@ public final class ShuangDanBackfill {
                     .aiZuSanHm(d.getAiZuSanHm())
                     .dingWeiQm(d.getAiDingWeiHm())
                     .realHm(d.getRealHm())
+                    .aiPlusHm(d.getAiPlusHm())
                     .build());
         }
         String sheet = is3d ? "3D比对结果" : "排列三比对结果";
@@ -171,6 +172,7 @@ public final class ShuangDanBackfill {
                 .setAiShuangDanHm(v.getAiShuangDanHm())
                 .setAiZuSanHm(v.getAiZuSanHm())
                 .setAiDingWeiHm(v.getDingWeiQm())
+                .setAiPlusHm(v.getAiPlusHm())
                 .setRealHm(v.getRealHm());
     }
 }

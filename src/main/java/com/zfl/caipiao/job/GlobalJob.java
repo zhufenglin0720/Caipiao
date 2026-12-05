@@ -67,7 +67,8 @@ public class GlobalJob {
       this.saveStraightDadi(true, raw200, raw1000Sd);
       String zuSan = RecommendBetUtils.extractZuSanGroups(raw200);
       String sdRecommend = RecommendBetUtils.pickRecommendBets(HmCache.getSdCache(), false);
-      System.out.println("短周期三码[3D] " + betCount(sdRecommend) + "注");
+      String sdPlus = RecommendBetUtils.pickPlusBets(HmCache.getSdCache(), false);
+      System.out.println("短周期三码[3D] " + betCount(sdRecommend) + "注 加前期" + betCount(sdPlus) + "注");
       this.refreshTrend(true);
       String sdFeedback = sdRecommend;
       String sdDanMa = RuleBasedDanMaUtils.get3dDanMa();
@@ -78,6 +79,7 @@ public class GlobalJob {
                .setAiHm(sdFeedback)
                .setAiFullHm(raw200)
                .setAiRecommendHm(sdRecommend)
+               .setAiPlusHm(sdPlus)
                .setAiOverfitHm(sdOverfitPool)
                .setAiDanMaHm(sdDanMa)
                .setAiShuangDanHm(sdShuangDan)
@@ -95,7 +97,8 @@ public class GlobalJob {
       this.saveStraightDadi(false, raw200, raw1000Pl3);
       zuSan = RecommendBetUtils.extractZuSanGroups(raw200);
       String pl3Recommend = RecommendBetUtils.pickRecommendBets(HmCache.getPl3Cache(), true);
-      System.out.println("短周期三码[排列三] " + betCount(pl3Recommend) + "注");
+      String pl3Plus = RecommendBetUtils.pickPlusBets(HmCache.getPl3Cache(), true);
+      System.out.println("短周期三码[排列三] " + betCount(pl3Recommend) + "注 加前期" + betCount(pl3Plus) + "注");
       this.refreshTrend(false);
       String pl3Feedback = pl3Recommend;
       String pl3DanMa = RuleBasedDanMaUtils.getPl3DanMa();
@@ -106,6 +109,7 @@ public class GlobalJob {
                .setAiHm(pl3Feedback)
                .setAiFullHm(raw200)
                .setAiRecommendHm(pl3Recommend)
+               .setAiPlusHm(pl3Plus)
                .setAiOverfitHm(pl3OverfitPool)
                .setAiDanMaHm(pl3DanMa)
                .setAiShuangDanHm(pl3ShuangDan)
@@ -119,6 +123,8 @@ public class GlobalJob {
          .replace("{{TIMESTAMP}}", DateUtil.now());
       this.sendEmailCode("今日3D及排三预测（高概率15注）", msg);
       this.applyDingWeiTask();
+      this.writeCompareExcel(true);
+      this.writeCompareExcel(false);
    }
 
    public void applyDingWeiTask() throws Exception {
@@ -526,6 +532,7 @@ public class GlobalJob {
          .qh(compareDtox.getQh())
          .aiHm(compareDtox.getAiHm())
          .aiRecommendHm(compareDtox.getAiRecommendHm())
+         .aiPlusHm(compareDtox.getAiPlusHm())
          .aiOverfitHm(compareDtox.getAiOverfitHm())
          .aiFullHm(compareDtox.getAiFullHm())
          .aiDanMaHm(compareDtox.getAiDanMaHm())
