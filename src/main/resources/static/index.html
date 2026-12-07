@@ -3077,6 +3077,19 @@
         }).join('');
     }
 
+    /** 页面上的三码按三位数字从小到大排，不改变命中判断。 */
+    function sortSanmaCodes(csv) {
+        return String(csv || '').split(',')
+            .map(s => s.trim())
+            .filter(Boolean)
+            .sort((a, b) => {
+                const pa = pad3Code(a);
+                const pb = pad3Code(b);
+                return pa < pb ? -1 : pa > pb ? 1 : 0;
+            })
+            .join(',');
+    }
+
     /** 20 注里，三位数字相同、顺序不同的号码标绿。直选命中仍用命中色。 */
     function formatSanmaBalls(numbers, hit) {
         if (!numbers) return '-';
@@ -3585,8 +3598,9 @@
                 if (shuangdanCopyBtn) shuangdanCopyBtn.onclick = () => copyPredictText(shuangdanCopyBtn, copyText);
             } else {
                 const displayHm = compareType === 'trend' ? trendBets(item) : topSanmaBets(item);
-                const copyText = displayHm
-                    ? String(displayHm).split(',').map(s => s.trim()).filter(Boolean).join(',')
+                const orderedHm = compareType === 'sanma' ? sortSanmaCodes(displayHm) : displayHm;
+                const copyText = orderedHm
+                    ? String(orderedHm).split(',').map(s => s.trim()).filter(Boolean).join(',')
                     : '';
                 const hit = compareType === 'trend' ? betsHit(displayHm, item.realHm) : sanmaHit(item, item.realHm);
                 const pending = compareType === 'trend' && !item.realHm;
@@ -3596,13 +3610,13 @@
                     : '✗ 未命中';
                 const matchCls = pending ? ''
                     : hit.kind === 'zx' ? 'success' : hit.kind === 'group' ? 'group-hit' : 'fail';
-                const ballsHtml = formatSanmaBalls(displayHm, hit);
+                const ballsHtml = formatSanmaBalls(compareType === 'sanma' ? orderedHm : displayHm, hit);
                 const pairCell = compareType === 'trend'
                     ? `<td class="pair-cell">${formatTopPairs(displayHm, item.realHm)}</td>`
                     : '';
                 const ballClass = (compareType === 'sanma' || compareType === 'trend') ? 'predict-balls sanma-balls' : 'predict-balls';
                 const plusHm = compareType === 'sanma'
-                    ? String(item.aiPlusHm || '').split(',').map(s => s.trim()).filter(Boolean).join(',')
+                    ? sortSanmaCodes(item.aiPlusHm || '')
                     : '';
                 const plusHit = plusHm ? betsHit(plusHm, item.realHm) : { kind: 'none', bet: null };
                 const plusText = !item.realHm ? '待开奖'
