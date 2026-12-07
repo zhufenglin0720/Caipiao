@@ -1614,8 +1614,14 @@
                 white-space: normal;
             }
             #sd-predict-table, #pl3-predict-table {
-                overflow: visible;
+                overflow: auto;
                 max-height: none;
+                -webkit-overflow-scrolling: touch;
+                touch-action: pan-x pan-y;
+            }
+            #sd-predict-table:has(table.sanma-table),
+            #pl3-predict-table:has(table.sanma-table) {
+                overflow: visible;
             }
             .stats { grid-template-columns: repeat(2, 1fr); gap: 6px; margin-bottom: 8px; }
             .stat-card { padding: 8px 4px; }
