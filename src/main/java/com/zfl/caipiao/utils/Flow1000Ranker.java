@@ -135,12 +135,133 @@ public final class Flow1000Ranker {
         return sb.toString();
     }
 
+    /**
+     * 五注。福彩3D取重邻孤评分最高的 5 注，排列三取位差评分最高的 5 注。
+     * 再按近 15 期原号与开奖的同向差距平移；未中比例达到八成时只看近 5 期。
+     */
+    public static int[] fiveBets(int[][] digits, boolean pl3) {
+        if (digits == null || digits.length < 2) {
+            return new int[0];
+        }
+        int end = digits.length;
+        return shiftFiveKeep(rawFive(digits, end, pl3), fiveBias(digits, end, pl3));
+    }
+
+    /** 本期偏差。页面用来标出下一期平移了多少。 */
+    public static int[] fiveBiasNow(int[][] digits, boolean pl3) {
+        if (digits == null || digits.length < 2) {
+            return new int[]{0, 0, 0};
+        }
+        return fiveBias(digits, digits.length, pl3);
+    }
+
+    private static int[] rawFive(int[][] digits, int end, boolean pl3) {
+        int[] full = pl3 ? posDiffAlgo(digits, end) : repeatGapAlgo(digits, end);
+        int[] out = new int[5];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        if (full != null) {
+            for (int id : full) {
+                if (f >= 5 || id < 0 || id > 999 || used[id]) {
+                    continue;
+                }
+                used[id] = true;
+                out[f++] = id;
+            }
+        }
+        return Arrays.copyOf(out, f);
+    }
+
+    private static int[] fiveBias(int[][] digits, int end, boolean pl3) {
+        int from15 = Math.max(2, end - 15);
+        int n15 = end - from15;
+        if (n15 < 4) {
+            return new int[]{0, 0, 0};
+        }
+        int[][] err = new int[n15][3];
+        int miss15 = 0;
+        int miss5 = 0;
+        int from5 = Math.max(from15, end - 5);
+        for (int i = from15; i < end; i++) {
+            int[] bets = rawFive(digits, i, pl3);
+            int draw = digits[i][0] * 100 + digits[i][1] * 10 + digits[i][2];
+            int[] one = closestError(bets, bets.length, draw);
+            int at = i - from15;
+            err[at][0] = one[0];
+            err[at][1] = one[1];
+            err[at][2] = one[2];
+            if (one[0] != 0 || one[1] != 0 || one[2] != 0) {
+                miss15++;
+                if (i >= from5) {
+                    miss5++;
+                }
+            }
+        }
+        int n5 = end - from5;
+        double missRate = Math.max(n5 == 0 ? 0 : miss5 / (double) n5, miss15 / (double) n15);
+        if (missRate <= 0) {
+            return new int[]{0, 0, 0};
+        }
+        int recent5At = from5 - from15;
+        int[] bias = new int[3];
+        int useFrom = missRate >= 0.8 && recent5At > 0 ? recent5At : 0;
+        for (int p = 0; p < 3; p++) {
+            bias[p] = agreedBias(err, useFrom, p, missRate);
+        }
+        return bias;
+    }
+
+    private static int[] shiftFiveKeep(int[] bets, int[] shift) {
+        if (bets == null) {
+            return new int[0];
+        }
+        if (shift == null || (shift[0] == 0 && shift[1] == 0 && shift[2] == 0)) {
+            return bets;
+        }
+        int[] out = new int[bets.length];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        for (int id : bets) {
+            if (f >= out.length) {
+                break;
+            }
+            f = putMix(out, used, f, shiftId(id, shift));
+        }
+        for (int id : bets) {
+            if (f >= out.length) {
+                break;
+            }
+            f = putMix(out, used, f, id);
+        }
+        return Arrays.copyOf(out, f);
+    }
+
     /** 本期 50 注。页面三码列用这个。 */
     public static int[] sanma(int[][] digits, boolean pl3) {
         if (digits == null || digits.length < 40) {
             return new int[0];
         }
         return shiftSanma(digits, digits.length, pl3);
+    }
+
+    public static int algoCount() {
+        return ALGO_NAMES.length;
+    }
+
+    public static String algoName(int id) {
+        return ALGO_NAMES[id];
+    }
+
+    public static int[] algoAt(int id, int[][] digits, int end) {
+        return makeAlgo(id, digits, end);
+    }
+
+    /** 只用前 end 期选本期 50 注。 */
+    public static int[] sanmaAt(int[][] digits, int end, boolean pl3) {
+        if (digits == null || end < 40) {
+            return new int[0];
+        }
+        return shiftSanma(digits, Math.min(end, digits.length), pl3);
     }
 
     /**
@@ -1090,7 +1211,43 @@ public final class Flow1000Ranker {
             "重邻孤", "位差", "和值跨度差", "五码组"
     };
 
+    private static int[][][] makeMemo;
+    private static int[][] makeMemoDigits;
+
+    /** 同一份历史连续走期时记住各方法的票。 */
+    public static void bindHistory(int[][] digits) {
+        makeMemoDigits = digits;
+        if (digits == null) {
+            makeMemo = null;
+        } else {
+            makeMemo = new int[digits.length + 2][][];
+        }
+        sdFiftyShort = null;
+        plFiftyShort = null;
+        sdFiftyOlder = null;
+        plFiftyOlder = null;
+    }
+
     private static int[] makeAlgo(int id, int[][] digits, int end) {
+        if (makeMemoDigits == digits && makeMemo != null && end >= 0 && end < makeMemo.length) {
+            int[][] row = makeMemo[end];
+            if (row != null && id >= 0 && id < row.length && row[id] != null) {
+                return row[id];
+            }
+            int[] made = makeAlgoBody(id, digits, end);
+            if (row == null) {
+                row = new int[ALGO_NAMES.length][];
+                makeMemo[end] = row;
+            }
+            if (id >= 0 && id < row.length) {
+                row[id] = made;
+            }
+            return made;
+        }
+        return makeAlgoBody(id, digits, end);
+    }
+
+    private static int[] makeAlgoBody(int id, int[][] digits, int end) {
         return switch (id) {
             case 0 -> hotAlgo(digits, end, 30, 1, 5);
             case 1 -> hotAlgo(digits, end, 50, 0.92, 5);
@@ -1659,6 +1816,16 @@ public final class Flow1000Ranker {
     /** 福彩3D 换近期方法时，近 500 期直选+组选最多放掉的期数。 */
     private static final int SD_GRP_DROP = 8;
     private static boolean blendLog;
+    /** 按近几期预测和开奖的差距平移本期号码。关掉时就是原来的 50 注。 */
+    private static boolean dynamicBias = true;
+
+    public static void setDynamicBias(boolean on) {
+        dynamicBias = on;
+        sdFiftyShort = null;
+        plFiftyShort = null;
+        sdFiftyOlder = null;
+        plFiftyOlder = null;
+    }
 
     /**
      * 先按近 500 期直选、组选留下长期方法，直选和组选都不下降时再用近 15 期更好的方法换尾部。
@@ -1775,11 +1942,14 @@ public final class Flow1000Ranker {
         blend.midId = best.mid;
         blend.keep = best.keep;
         blend.keepMid = best.keepMid;
-        blend.bets = blendTickets(blend, digits, end);
+        int[] bets = blendTickets(blend, digits, end);
+        int[] bias = dynamicBias ? fitDigitBias(tickets, draws, best, buf, used) : new int[]{0, 0, 0};
+        blend.bets = shiftBets(bets, bias);
         blend.note = "近15 " + best.r + "直" + best.rg + "组 近" + len
                 + " " + best.z + "直" + best.g + "组 保留" + best.keep + "注" + ALGO_NAMES[best.head]
                 + (best.mid >= 0 ? "+" + best.keepMid + "注" + ALGO_NAMES[best.mid] : "")
-                + (best.fill == best.head ? "" : "+" + ALGO_NAMES[best.fill]);
+                + (best.fill == best.head ? "" : "+" + ALGO_NAMES[best.fill])
+                + " 偏差" + bias[0] + "," + bias[1] + "," + bias[2];
         return blend;
     }
 
@@ -2246,6 +2416,162 @@ public final class Flow1000Ranker {
             f = putMix(out, used, f, id);
         }
         return f;
+    }
+
+    /**
+     * 近 5 期、近 15 期各算一遍预测号和开奖的差距。
+     * 某一位上多数期的差距同号，才采用这些差距的中位值。方向不一致就不平移。
+     */
+    private static int[] fitDigitBias(int[][][] tickets, int[] draws, MixPick best, int[] buf, boolean[] used) {
+        int len = draws.length;
+        int from15 = Math.max(0, len - 15);
+        int from5 = Math.max(0, len - 5);
+        int n15 = len - from15;
+        if (n15 <= 0) {
+            return new int[]{0, 0, 0};
+        }
+        int[][] err = new int[n15][3];
+        int miss5 = 0;
+        int miss15 = 0;
+        for (int i = from15; i < len; i++) {
+            int n = mix3Into(tickets[i][best.head],
+                    best.mid >= 0 ? tickets[i][best.mid] : null,
+                    tickets[i][best.fill], best.keep, best.keepMid, buf, used);
+            int[] one = closestError(buf, n, draws[i]);
+            int at = i - from15;
+            err[at][0] = one[0];
+            err[at][1] = one[1];
+            err[at][2] = one[2];
+            boolean miss = one[0] != 0 || one[1] != 0 || one[2] != 0;
+            if (miss) {
+                miss15++;
+                if (i >= from5) {
+                    miss5++;
+                }
+            }
+        }
+        int n5 = len - from5;
+        double missRate = Math.max(n5 == 0 ? 0 : miss5 / (double) n5, n15 == 0 ? 0 : miss15 / (double) n15);
+        int[] bias = new int[3];
+        if (missRate <= 0) {
+            return bias;
+        }
+        for (int p = 0; p < 3; p++) {
+            bias[p] = agreedBias(err, from5 - from15, p, missRate);
+        }
+        return bias;
+    }
+
+    /** 差距同号的期数达到由未中比例决定的门槛时，取这些差距的中位值。 */
+    private static int agreedBias(int[][] err, int recent5At, int pos, double missRate) {
+        int n = err.length;
+        int from = missRate >= 0.8 && recent5At > 0 ? recent5At : 0;
+        int posN = 0;
+        int negN = 0;
+        int[] values = new int[n];
+        int count = 0;
+        for (int i = from; i < n; i++) {
+            int e = err[i][pos];
+            if (e > 0) {
+                posN++;
+            } else if (e < 0) {
+                negN++;
+            }
+            values[count++] = e;
+        }
+        int need = Math.max(2, (int) Math.ceil(count * missRate * 0.5));
+        if (posN < need && negN < need) {
+            return 0;
+        }
+        if (posN > 0 && negN > 0 && Math.min(posN, negN) * 2 >= Math.max(posN, negN)) {
+            return 0;
+        }
+        int[] same = new int[count];
+        int m = 0;
+        boolean positive = posN >= negN;
+        for (int i = 0; i < count; i++) {
+            if (values[i] == 0 || (values[i] > 0) == positive) {
+                same[m++] = values[i];
+            }
+        }
+        if (m == 0) {
+            return 0;
+        }
+        java.util.Arrays.sort(same, 0, m);
+        return same[m / 2];
+    }
+
+    /** 这套票里离开奖最近的一注，每位差多少。差按环绕的 -5 到 5 算。 */
+    private static int[] closestError(int[] bets, int n, int draw) {
+        int d0 = draw / 100;
+        int d1 = (draw / 10) % 10;
+        int d2 = draw % 10;
+        int bestL1 = Integer.MAX_VALUE;
+        int[] best = new int[]{0, 0, 0};
+        for (int i = 0; i < n; i++) {
+            int id = bets[i];
+            int e0 = circDigit(d0 - id / 100);
+            int e1 = circDigit(d1 - (id / 10) % 10);
+            int e2 = circDigit(d2 - id % 10);
+            int l1 = Math.abs(e0) + Math.abs(e1) + Math.abs(e2);
+            if (l1 < bestL1) {
+                bestL1 = l1;
+                best = new int[]{e0, e1, e2};
+            }
+        }
+        return best;
+    }
+
+    private static int circDigit(int delta) {
+        int d = delta % 10;
+        if (d > 5) {
+            d -= 10;
+        } else if (d < -5) {
+            d += 10;
+        }
+        return d;
+    }
+
+    private static boolean shiftedHit(int[] bets, int draw, int[] shift) {
+        if (bets == null) {
+            return false;
+        }
+        for (int id : bets) {
+            if (shiftId(id, shift) == draw) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int shiftId(int id, int[] shift) {
+        int a = (id / 100 + shift[0] + 100) % 10;
+        int b = ((id / 10) % 10 + shift[1] + 100) % 10;
+        int c = (id % 10 + shift[2] + 100) % 10;
+        return a * 100 + b * 10 + c;
+    }
+
+    /** 按偏差平移，重复的空位用原号补回。 */
+    private static int[] shiftBets(int[] bets, int[] shift) {
+        if (bets == null || shift == null || (shift[0] == 0 && shift[1] == 0 && shift[2] == 0)) {
+            return bets;
+        }
+        int[] out = new int[NEW_OUT];
+        boolean[] used = new boolean[1000];
+        int f = 0;
+        for (int id : bets) {
+            if (f >= NEW_OUT) {
+                break;
+            }
+            f = putMix(out, used, f, shiftId(id, shift));
+        }
+        for (int id : bets) {
+            if (f >= NEW_OUT) {
+                break;
+            }
+            f = putMix(out, used, f, id);
+        }
+        return Arrays.copyOf(out, f);
     }
 
     private static int putMix(int[] out, boolean[] used, int f, int id) {

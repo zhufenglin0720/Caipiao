@@ -1708,6 +1708,7 @@
                 <div class="toolbar-divider"></div>
                 <div class="compare-tabs">
                     <button class="compare-tab active" onclick="switchCompareTab('3d', 'sanma', this)">三码</button>
+                    <button class="compare-tab" onclick="switchCompareTab('3d', 'five', this)">五注</button>
                     <button class="compare-tab" hidden onclick="switchCompareTab('3d', 'trend', this)">大趋势三码</button>
                     <button class="compare-tab" onclick="switchCompareTab('3d', 'dadi1000', this)">大底1000</button>
                     <button class="compare-tab" onclick="switchCompareTab('3d', 'danma', this)">胆码</button>
@@ -1838,6 +1839,7 @@
                 <div class="toolbar-divider"></div>
                 <div class="compare-tabs">
                     <button class="compare-tab active" onclick="switchCompareTab('pl3', 'sanma', this)">三码</button>
+                    <button class="compare-tab" onclick="switchCompareTab('pl3', 'five', this)">五注</button>
                     <button class="compare-tab" hidden onclick="switchCompareTab('pl3', 'trend', this)">大趋势三码</button>
                     <button class="compare-tab" onclick="switchCompareTab('pl3', 'dadi1000', this)">大底1000</button>
                     <button class="compare-tab" onclick="switchCompareTab('pl3', 'danma', this)">胆码</button>
@@ -2062,7 +2064,7 @@
         const count = filters[type];
         container.classList.toggle('qima-mode', isQima);
 
-        const tallRows = compareTabs[type] === 'sanma' || compareTabs[type] === 'trend';
+        const tallRows = compareTabs[type] === 'sanma' || compareTabs[type] === 'trend' || compareTabs[type] === 'five';
         const useFill = count > 0 && count <= 10 && !isQima && !tallRows && !isMobileView();
         applyTableFill(container, useFill, count || 10);
     }
@@ -2778,6 +2780,10 @@
             thead.innerHTML = '<tr><th>序号</th><th>七码预测</th><th>实际开奖</th><th>结果</th></tr>';
             return;
         }
+        if (compareType === 'five') {
+            thead.innerHTML = '<tr><th>五注</th><th>实际开奖</th><th>匹配结果</th></tr>';
+            return;
+        }
         const poolCfg = poolTabConfig(compareType);
         if (poolCfg) {
             thead.innerHTML = `<tr><th>序号</th><th>${poolCfg.title}</th><th>实际开奖</th><th>序列匹配(源)</th><th>序列匹配</th></tr>`;
@@ -2803,6 +2809,7 @@
         if (isPoolCompareTab(compareType)) return 5;
         if (compareType === 'danma' || compareType === 'shuangdan') return 4;
         if (compareType === 'sanma') return 4;
+        if (compareType === 'five') return 3;
         if (compareType === 'trend') return 4;
         return 3;
     }
@@ -3090,6 +3097,300 @@
             .join(',');
     }
 
+    function historyPack(type) {
+        const hist = getHistoryData(type);
+        const digits = [];
+        const index = new Map();
+        hist.forEach((item, i) => {
+            index.set(String(item.qh ?? '').trim(), i);
+            digits.push([
+                parseInt(item.q1, 10) || 0,
+                parseInt(item.q2, 10) || 0,
+                parseInt(item.q3, 10) || 0
+            ]);
+        });
+        return { hist, digits, index };
+    }
+
+    function nextIssue(hist) {
+        if (!hist || !hist.length) return '下一期';
+        const qh = String(hist[hist.length - 1].qh ?? '').trim();
+        if (!/^\d+$/.test(qh)) return '下一期';
+        return String(parseInt(qh, 10) + 1).padStart(qh.length, '0');
+    }
+
+    function orderDigitScores(s) {
+        const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        for (let i = 1; i < 10; i++) {
+            const v = order[i];
+            const sv = s[v];
+            let j = i;
+            while (j > 0) {
+                const u = order[j - 1];
+                const su = s[u];
+                if (su > sv || (su === sv && u < v)) break;
+                order[j] = u;
+                j--;
+            }
+            order[j] = v;
+        }
+        return order;
+    }
+
+    function omissionAt(digits, end, pos) {
+        const om = [end, end, end, end, end, end, end, end, end, end];
+        const seen = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let found = 0;
+        for (let i = end - 1; i >= 0 && found < 10; i--) {
+            const x = digits[i][pos];
+            if (!seen[x]) {
+                seen[x] = 1;
+                om[x] = end - 1 - i;
+                found++;
+            }
+        }
+        return om;
+    }
+
+    function digitRelation(digit, last) {
+        if (digit === last) return 2;
+        const diff = Math.abs(digit - last);
+        return diff === 1 || diff === 9 ? 1 : 0;
+    }
+
+    function fiveSiftDown(hi, hj, hk, hv, hn) {
+        let c = 0;
+        while (true) {
+            const l = c * 2 + 1;
+            if (l >= hn) break;
+            const r = l + 1;
+            const m = (r < hn && hv[r] > hv[l]) ? r : l;
+            if (hv[c] >= hv[m]) break;
+            [hi[m], hi[c]] = [hi[c], hi[m]];
+            [hj[m], hj[c]] = [hj[c], hj[m]];
+            [hk[m], hk[c]] = [hk[c], hk[m]];
+            [hv[m], hv[c]] = [hv[c], hv[m]];
+            c = m;
+        }
+    }
+
+    function fiveHeapPush(hi, hj, hk, hv, hn, i, j, k, v) {
+        hi[hn] = i;
+        hj[hn] = j;
+        hk[hn] = k;
+        hv[hn] = v;
+        let c = hn;
+        while (c > 0) {
+            const p = Math.floor((c - 1) / 2);
+            if (hv[p] >= hv[c]) break;
+            [hi[p], hi[c]] = [hi[c], hi[p]];
+            [hj[p], hj[c]] = [hj[c], hj[p]];
+            [hk[p], hk[c]] = [hk[c], hk[p]];
+            [hv[p], hv[c]] = [hv[c], hv[p]];
+            c = p;
+        }
+    }
+
+    function fiveMark(seen, key) {
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    }
+
+    function topFiveFromPos(pos) {
+        const ord = [orderDigitScores(pos[0]), orderDigitScores(pos[1]), orderDigitScores(pos[2])];
+        const use = 5;
+        const hi = [0], hj = [0], hk = [0];
+        const hv = [pos[0][ord[0][0]] + pos[1][ord[1][0]] + pos[2][ord[2][0]]];
+        let hn = 1;
+        const seen = new Set(['0']);
+        const out = [];
+        while (hn > 0 && out.length < 5) {
+            const i = hi[0], j = hj[0], k = hk[0];
+            out.push(ord[0][i] * 100 + ord[1][j] * 10 + ord[2][k]);
+            hn--;
+            if (hn > 0) {
+                hi[0] = hi[hn];
+                hj[0] = hj[hn];
+                hk[0] = hk[hn];
+                hv[0] = hv[hn];
+                fiveSiftDown(hi, hj, hk, hv, hn);
+            }
+            if (i + 1 < use && fiveMark(seen, String((i + 1) * 100 + j * 10 + k))) {
+                fiveHeapPush(hi, hj, hk, hv, hn, i + 1, j, k,
+                    pos[0][ord[0][i + 1]] + pos[1][ord[1][j]] + pos[2][ord[2][k]]);
+                hn++;
+            }
+            if (j + 1 < use && fiveMark(seen, String(i * 100 + (j + 1) * 10 + k))) {
+                fiveHeapPush(hi, hj, hk, hv, hn, i, j + 1, k,
+                    pos[0][ord[0][i]] + pos[1][ord[1][j + 1]] + pos[2][ord[2][k]]);
+                hn++;
+            }
+            if (k + 1 < use && fiveMark(seen, String(i * 100 + j * 10 + (k + 1)))) {
+                fiveHeapPush(hi, hj, hk, hv, hn, i, j, k + 1,
+                    pos[0][ord[0][i]] + pos[1][ord[1][j]] + pos[2][ord[2][k + 1]]);
+                hn++;
+            }
+        }
+        return out;
+    }
+
+    function repeatGapFive(digits, end) {
+        const pos = [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]];
+        const kind = [0, 0, 0];
+        const from = Math.max(1, end - 40);
+        for (let t = from; t < end; t++) {
+            for (let p = 0; p < 3; p++) kind[digitRelation(digits[t][p], digits[t - 1][p])]++;
+        }
+        for (let p = 0; p < 3; p++) {
+            const om = omissionAt(digits, end, p);
+            const last = digits[end - 1][p];
+            for (let d = 0; d < 10; d++) {
+                const gap = om[d];
+                const mid = gap >= 4 && gap <= 16 ? gap : gap * 0.25;
+                pos[p][d] = kind[digitRelation(d, last)] * 3 + mid;
+            }
+        }
+        return topFiveFromPos(pos);
+    }
+
+    function posDiffFive(digits, end) {
+        const pos = [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]];
+        const cnt = [[], [], []];
+        for (let p = 0; p < 3; p++) {
+            for (let d = 0; d < 19; d++) cnt[p][d] = 0;
+        }
+        const from = Math.max(1, end - 40);
+        for (let t = from; t < end; t++) {
+            for (let p = 0; p < 3; p++) {
+                cnt[p][digits[t][p] - digits[t - 1][p] + 9]++;
+            }
+        }
+        for (let p = 0; p < 3; p++) {
+            const last = digits[end - 1][p];
+            for (let d = 0; d < 10; d++) pos[p][d] = cnt[p][d - last + 9];
+        }
+        return topFiveFromPos(pos);
+    }
+
+    function fiveRaw(digits, end, pl3) {
+        if (!digits || end < 2) return [];
+        return pl3 ? posDiffFive(digits, end) : repeatGapFive(digits, end);
+    }
+
+    function fiveCirc(delta) {
+        let d = delta % 10;
+        if (d > 5) d -= 10;
+        else if (d < -5) d += 10;
+        return d;
+    }
+
+    function fiveClosest(bets, draw) {
+        let bestL1 = 1e9;
+        let best = [0, 0, 0];
+        const d0 = Math.floor(draw / 100);
+        const d1 = Math.floor(draw / 10) % 10;
+        const d2 = draw % 10;
+        (bets || []).forEach(id => {
+            const e0 = fiveCirc(d0 - Math.floor(id / 100));
+            const e1 = fiveCirc(d1 - Math.floor(id / 10) % 10);
+            const e2 = fiveCirc(d2 - id % 10);
+            const l1 = Math.abs(e0) + Math.abs(e1) + Math.abs(e2);
+            if (l1 < bestL1) {
+                bestL1 = l1;
+                best = [e0, e1, e2];
+            }
+        });
+        return best;
+    }
+
+    function fiveAgreed(err, from, pos, missRate) {
+        let posN = 0;
+        let negN = 0;
+        const values = [];
+        for (let i = from; i < err.length; i++) {
+            const e = err[i][pos];
+            if (e > 0) posN++;
+            else if (e < 0) negN++;
+            values.push(e);
+        }
+        const count = values.length;
+        const need = Math.max(2, Math.ceil(count * missRate * 0.5));
+        if (posN < need && negN < need) return 0;
+        if (posN > 0 && negN > 0 && Math.min(posN, negN) * 2 >= Math.max(posN, negN)) return 0;
+        const positive = posN >= negN;
+        const same = values.filter(v => v === 0 || (v > 0) === positive).sort((a, b) => a - b);
+        if (!same.length) return 0;
+        return same[Math.floor(same.length / 2)];
+    }
+
+    function fiveBiasAt(err, end) {
+        const from15 = Math.max(2, end - 15);
+        const n15 = end - from15;
+        if (n15 < 4) return [0, 0, 0];
+        const from5 = Math.max(from15, end - 5);
+        let miss15 = 0;
+        let miss5 = 0;
+        const slice = [];
+        for (let i = from15; i < end; i++) {
+            const one = err[i] || [0, 0, 0];
+            slice.push(one);
+            if (one[0] !== 0 || one[1] !== 0 || one[2] !== 0) {
+                miss15++;
+                if (i >= from5) miss5++;
+            }
+        }
+        const n5 = end - from5;
+        const missRate = Math.max(n5 === 0 ? 0 : miss5 / n5, miss15 / n15);
+        if (missRate <= 0) return [0, 0, 0];
+        const recent5At = from5 - from15;
+        const useFrom = missRate >= 0.8 && recent5At > 0 ? recent5At : 0;
+        return [0, 1, 2].map(p => fiveAgreed(slice, useFrom, p, missRate));
+    }
+
+    function fiveShift(bets, bias) {
+        if (!bets || !bets.length) return [];
+        if (!bias || (bias[0] === 0 && bias[1] === 0 && bias[2] === 0)) return bets.slice();
+        const used = new Set();
+        const out = [];
+        const push = id => {
+            const nid = ((id % 1000) + 1000) % 1000;
+            if (out.length >= bets.length || nid < 0 || used.has(nid)) return;
+            used.add(nid);
+            out.push(nid);
+        };
+        bets.forEach(id => {
+            const a = (Math.floor(id / 100) + bias[0] + 100) % 10;
+            const b = (Math.floor(id / 10) % 10 + bias[1] + 100) % 10;
+            const c = (id % 10 + bias[2] + 100) % 10;
+            push(a * 100 + b * 10 + c);
+        });
+        bets.forEach(id => push(id));
+        return out;
+    }
+
+    function fivePack(digits, pl3) {
+        const n = digits.length;
+        const raw = new Array(n + 1);
+        const err = new Array(n);
+        for (let t = 2; t <= n; t++) raw[t] = fiveRaw(digits, t, pl3);
+        for (let t = 2; t < n; t++) {
+            const draw = digits[t][0] * 100 + digits[t][1] * 10 + digits[t][2];
+            err[t] = fiveClosest(raw[t], draw);
+        }
+        const bets = new Array(n + 1);
+        const bias = new Array(n + 1);
+        for (let t = 2; t <= n; t++) {
+            bias[t] = fiveBiasAt(err, t);
+            bets[t] = fiveShift(raw[t], bias[t]);
+        }
+        return { bets, bias };
+    }
+
+    function fiveCsvIds(ids) {
+        return (ids || []).map(id => String(id).padStart(3, '0')).join(',');
+    }
+
     /** 20 注里，三位数字相同、顺序不同的号码标绿。直选命中仍用命中色。 */
     function formatSanmaBalls(numbers, hit) {
         if (!numbers) return '-';
@@ -3375,6 +3676,35 @@
             return;
         }
 
+        if (tab === 'five') {
+            const judged = compareData.filter(i => i._five && i.realHm && !i._pending);
+            let zx = 0, group = 0;
+            judged.forEach(item => {
+                const hit = betsHit(item._five, pad3Code(item.realHm));
+                if (hit.kind === 'zx') zx++;
+                else if (hit.kind === 'group') group++;
+            });
+            const total = judged.length;
+            const zxRate = total > 0 ? ((zx / total) * 100).toFixed(1) : 0;
+            const groupRate = total > 0 ? ((group / total) * 100).toFixed(1) : 0;
+            const method = type === 'pl3' ? '位差前5注' : '重邻孤前5注';
+            const pending = compareData.find(i => i._pending);
+            const biasText = pending && pending._bias
+                ? pending._bias.join(',')
+                : '0,0,0';
+            const streak = streakStats(judged, item => item._five);
+            el.innerHTML = `
+                ${streakCards(streak)}
+                <div class="stat-card"><div class="stat-value">${total}</div><div class="stat-label">已开奖期数</div></div>
+                <div class="stat-card"><div class="stat-value">${zx}/${total}</div><div class="stat-label">直选命中</div></div>
+                <div class="stat-card"><div class="stat-value">${zxRate}%</div><div class="stat-label">直选命中率</div></div>
+                <div class="stat-card"><div class="stat-value">${group}/${total}</div><div class="stat-label">组选命中</div></div>
+                <div class="stat-card"><div class="stat-value">${groupRate}%</div><div class="stat-label">组选命中率</div></div>
+                <div class="stat-card"><div class="stat-value">${method}</div><div class="stat-label">选号方法</div></div>
+                <div class="stat-card"><div class="stat-value">${biasText}</div><div class="stat-label">本期偏差(百,十,个)</div></div>`;
+            return;
+        }
+
         if (tab === 'trend') {
             let zx = 0, group = 0;
             const judged = compareData.filter(i => i.aiTrendHm && i.realHm);
@@ -3450,18 +3780,39 @@
     function renderTable(type) {
         const compareType = compareTabs[type];
         const data = getCompareData(type, compareType);
+        let fiveNext = null;
+        if (compareType === 'five') {
+            const pack = historyPack(type);
+            const pl3 = type === 'pl3';
+            const series = fivePack(pack.digits, pl3);
+            data.forEach(item => {
+                const at = pack.index.get(String(item.qh ?? '').trim());
+                item._five = at == null ? '' : fiveCsvIds(series.bets[at]);
+                item._bias = at == null ? [0, 0, 0] : (series.bias[at] || [0, 0, 0]);
+                item._pending = false;
+            });
+            const end = pack.digits.length;
+            fiveNext = {
+                qh: nextIssue(pack.hist),
+                realHm: '',
+                _five: fiveCsvIds(series.bets[end]),
+                _bias: series.bias[end] || [0, 0, 0],
+                _pending: true
+            };
+        }
         const newestFirst = compareType === 'dadi' || compareType === 'dadi1000';
         const filteredData = filterByPeriodCount(data, filters[type], newestFirst);
         if (!newestFirst) {
             filteredData.reverse();
         }
+        if (fiveNext) filteredData.unshift(fiveNext);
         const colspan = predictTableColspan(type, compareType);
         renderStats(type, filteredData, compareType);
         renderQimaPosStats(type, filteredData);
         updatePredictTableHead(type, compareType);
         const predictTable = document.querySelector('#' + domPrefix(type) + '-predict-table table');
         if (predictTable) {
-            predictTable.classList.toggle('sanma-table', compareType === 'sanma' || compareType === 'trend');
+            predictTable.classList.toggle('sanma-table', compareType === 'sanma' || compareType === 'trend' || compareType === 'five');
             predictTable.classList.toggle('sanma-plus-table', compareType === 'sanma');
         }
         const tbody = $(type, 'table-body');
@@ -3596,6 +3947,31 @@
                     <td>${matchCell}</td>`;
                 const shuangdanCopyBtn = row.querySelector('.row-copy-btn');
                 if (shuangdanCopyBtn) shuangdanCopyBtn.onclick = () => copyPredictText(shuangdanCopyBtn, copyText);
+            } else if (compareType === 'five') {
+                const orderedHm = sortSanmaCodes(item._five || '');
+                const copyText = orderedHm
+                    ? String(orderedHm).split(',').map(s => s.trim()).filter(Boolean).join(',')
+                    : '';
+                const realKey = item.realHm ? pad3Code(item.realHm) : '';
+                const hit = betsHit(orderedHm, realKey);
+                const pending = !!item._pending || !item.realHm;
+                const matchText = pending ? ('待开奖 ' + (item.qh || ''))
+                    : hit.kind === 'zx' ? '✓ 直选命中'
+                    : hit.kind === 'group' ? '✓ 组选命中'
+                    : '✗ 未命中';
+                const matchCls = pending ? ''
+                    : hit.kind === 'zx' ? 'success' : hit.kind === 'group' ? 'group-hit' : 'fail';
+                row.innerHTML = `
+                    <td>
+                        <div class="predict-copy-cell">
+                            <div class="predict-balls sanma-balls">${orderedHm ? formatSanmaBalls(orderedHm, hit) : '-'}</div>
+                            ${copyText ? '<button type="button" class="dadi-copy-btn row-copy-btn">一键复制</button>' : ''}
+                        </div>
+                    </td>
+                    <td>${realBalls}</td>
+                    <td class="${matchCls}">${matchText}</td>`;
+                const fiveCopyBtn = row.querySelector('.row-copy-btn');
+                if (fiveCopyBtn) fiveCopyBtn.onclick = () => copyPredictText(fiveCopyBtn, copyText);
             } else {
                 const displayHm = compareType === 'trend' ? trendBets(item) : topSanmaBets(item);
                 const orderedHm = compareType === 'sanma' ? sortSanmaCodes(displayHm) : displayHm;
